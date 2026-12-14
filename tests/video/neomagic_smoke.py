@@ -112,6 +112,7 @@ def main():
                                                    "ddraw-transfer-address", "ddraw-transfer-interrupt", "ddraw-transfer-depth",
                                                    "ddraw-transfer16-pitch-short", "ddraw-transfer16-bounds",
                                                    "ddraw-transfer16-stream-large", "ddraw-transfer16-odd-rows",
+                                                   "ddraw-transfer8-odd-rows",
                                                    "ddraw-transfer-key-missing", "ddraw-transfer-key-mismatch",
                                                    "ddraw-transfer-key-depth",
                                                    "win-copy-underflow", "win-copy-bounds",
@@ -998,48 +999,60 @@ fdd_02_type = none
                             assert request(f"memr {address:#x} {width + 2}")["data"] == \
                                    "5a" + expected.hex() + "a5"
 
-                # The 8-bit DirectDraw transfer streams continuously across odd-width rows.
+                # Linear host transfers consume each row as whole dwords and discard the padding.
+                # The data offset may continue through the padded stream or restart at the
+                # window base for each row (driver traces); the final dword may also be written
+                # at the base. Physical support is indirect: see the device comment.
                 transfer_dest = 0x10d100
-                for control in (0x700c0980, 0x700c0d80):
-                    request(f"memw {0xd0000000 + transfer_dest:#x} {'a5' * 32}")
-                    mmio_write(4, control, 4)
-                    mmio_write(0x14, (8 << 16) | 8, 4)
-                    mmio_write(0x24, 0, 4)
-                    mmio_write(0x30, (3 << 16) | 5, 4)
-                    assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1 == 0
-                    mmio_write(0x2c, transfer_dest + 2, 4)
-                    assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1
-                    transfer_data = bytes(range(1, 16)) + b"\xee"
-                    for offset in range(0, len(transfer_data), 4):
-                        mmio_write(0x100000 + offset, int.from_bytes(transfer_data[offset:offset + 4], "little"), 4)
-                        assert bool(int(request(f"memr {mmio:#x} 1")["data"], 16) & 1) == (offset < 12)
-                    expected = bytearray([0xa5] * 32)
-                    for row in range(3):
-                        expected[2 + row * 8:7 + row * 8] = transfer_data[row * 5:row * 5 + 5]
-                    assert request(f"memr {0xd0000000 + transfer_dest:#x} 32")["data"] == expected.hex()
-
-                # The 16-bit linear stream is an extrapolation pending a hardware probe.
-                for width, height in ((4, 3), (5, 1)):
-                    pitch = 14
-                    transfer_data = bytes((i * 37 + 11) & 0xff for i in range(width * height * 2))
-                    padded = transfer_data + b"\xee" * (-len(transfer_data) % 4)
+                for control, pixel_bytes, width, height, pitch, addressing in (
+                        (0x700c0980, 1, 5, 3, 8, "stream"), (0x700c0d80, 1, 5, 3, 8, "stream"),
+                        (0x700c0980, 1, 5, 3, 8, "row"), (0x700c0980, 1, 5, 3, 8, "final-base"),
+                        (0x700c0980, 1, 8, 2, 12, "row"),
+                        (0x700c0a80, 2, 4, 3, 14, "stream"), (0x700c0a80, 2, 5, 1, 14, "stream"),
+                        (0x700c0a80, 2, 5, 2, 14, "stream"), (0x700c0a80, 2, 5, 2, 14, "row"),
+                        (0x700c0a80, 2, 5, 2, 14, "final-base"), (0x600c0a80, 2, 5, 2, 14, "row")):
+                    row_bytes = width * pixel_bytes
+                    stream_pitch = (row_bytes + 3) & ~3
+                    rows = [bytes((row * 53 + i * 37 + 11) & 0xff for i in range(row_bytes))
+                            for row in range(height)]
+                    padded_data = b"".join(row + b"\xee" * (stream_pitch - row_bytes) for row in rows)
                     request(f"memw {0xd0000000 + transfer_dest:#x} {'a5' * 48}")
-                    mmio_write(4, 0x700c0a80, 4)
-                    mmio_write(0x14, pitch << 16, 4)
+                    mmio_write(4, control, 4)
+                    mmio_write(0x14, (pitch << 16) | pitch, 4)
                     mmio_write(0x24, 0, 4)
-                    mmio_write(0x30, (height << 16) | width, 4)
-                    assert request(f"memr {0xd0000000 + transfer_dest:#x} 48")["data"] == "a5" * 48
-                    mmio_write(0x2c, transfer_dest + 2, 4)
+                    # Control bit 28 starts the operation on the destination write; clear, on the extent.
+                    trigger_last = ((0x30, (height << 16) | width), (0x2c, transfer_dest + 2))
+                    if not control & 0x10000000:
+                        trigger_last = trigger_last[::-1]
+                    mmio_write(trigger_last[0][0], trigger_last[0][1], 4)
+                    assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1 == 0
+                    mmio_write(trigger_last[1][0], trigger_last[1][1], 4)
                     assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1
-                    for offset in range(0, len(padded), 4):
-                        mmio_write(0x100000 + offset, int.from_bytes(padded[offset:offset + 4], "little"), 4)
-                        assert bool(int(request(f"memr {mmio:#x} 1")["data"], 16) & 1) == \
-                               (offset + 4 < len(padded))
+                    for position in range(0, len(padded_data), 4):
+                        last = position + 4 >= len(padded_data)
+                        offset = (0 if addressing == "final-base" and last else
+                                  position if addressing == "stream" else position % stream_pitch)
+                        mmio_write(0x100000 + offset, int.from_bytes(padded_data[position:position + 4], "little"), 4)
+                        assert bool(int(request(f"memr {mmio:#x} 1")["data"], 16) & 1) == (not last)
                     expected = bytearray([0xa5] * 48)
                     for row in range(height):
-                        expected[2 + row * pitch:2 + row * pitch + width * 2] = \
-                            transfer_data[row * width * 2:(row + 1) * width * 2]
-                    assert request(f"memr {0xd0000000 + transfer_dest:#x} 48")["data"] == expected.hex()
+                        expected[2 + row * pitch:2 + row * pitch + row_bytes] = rows[row]
+                    assert request(f"memr {0xd0000000 + transfer_dest:#x} 48")["data"] == expected.hex(), \
+                           (hex(control), width, height, addressing)
+
+                # Physical NMH16: an odd-width 5x2 16-bit transfer stayed busy after only the
+                # 20 bytes of a tightly packed stream. The padded model expects 24.
+                request(f"memw {0xd0000000 + transfer_dest:#x} {'a5' * 48}")
+                mmio_write(4, 0x700c0a80, 4)
+                mmio_write(0x14, 14 << 16, 4)
+                mmio_write(0x24, 0, 4)
+                mmio_write(0x30, (2 << 16) | 5, 4)
+                mmio_write(0x2c, transfer_dest, 4)
+                for offset in range(0, 20, 4):
+                    mmio_write(0x100000 + offset, 0x11111111 * (offset // 4 + 1), 4)
+                assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1
+                mmio_write(0x100014, 0x66666666, 4)
+                assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1 == 0
 
                 # The DirectDraw driver programs linear copy size and pitches before destination.
                 source_addr, dest_addr = 0x10d000, 0x10d100
@@ -1180,9 +1193,12 @@ fdd_02_type = none
                         assert request(f"memr {0xd0000000 + dest_addr:#x} 40")["data"] == "a5" * 40
                         mmio_write(0x2c, dest_addr + 1, 4)
                         assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1
-                        for offset in range(0, 16, 4):
+                        # Odd-width rows are padded to dwords; padding is not key-compared.
+                        keyed_stream = b"".join(keyed_source[row * 5:row * 5 + 5] + b"\x8b\x00\x8b"
+                                                for row in range(3))
+                        for offset in range(0, len(keyed_stream), 4):
                             mmio_write(0x100000 + offset,
-                                       int.from_bytes(keyed_source[offset:offset + 4], "little"), 4)
+                                       int.from_bytes(keyed_stream[offset:offset + 4], "little"), 4)
                         expected = bytearray([0xa5] * 40)
                         for pixel, value in enumerate(keyed_source[:15]):
                             if value != 0x8b:
@@ -2713,6 +2729,25 @@ fdd_02_type = none
                     mmio_write(0x2c, destination, 4)
                     mmio_write(0x30, (2 << 16) | 4, 4)
                     assert request(f"memr {guard:#x} 32")["data"] == before
+                elif args.invalid_blit in ("ddraw-transfer16-odd-rows", "ddraw-transfer8-odd-rows"):
+                    # After a complete padded row, an offset that is neither the padded stream
+                    # position, the row restart nor the final dword at the base is rejected.
+                    pixel_bytes = 2 if args.invalid_blit == "ddraw-transfer16-odd-rows" else 1
+                    stream_pitch = (5 * pixel_bytes + 3) & ~3
+                    destination = 0x10d100
+                    request(f"memw {0xd0400000 + destination:#x} {'a5' * 32}")
+                    mmio_write(4, 0x700c0a80 if pixel_bytes == 2 else 0x700c0980, 4)
+                    mmio_write(0x14, 16 << 16, 4)
+                    mmio_write(0x24, 0, 4)
+                    mmio_write(0x30, (2 << 16) | 5, 4)
+                    mmio_write(0x2c, destination, 4)
+                    for offset in range(0, stream_pitch, 4):
+                        mmio_write(0x100000 + offset, 0x5a5a5a5a, 4)
+                    mmio_write(0x100004, 0x12345678, 4)
+                    mmio_write(0x100000, 0xffffffff, 4)
+                    expected = bytearray([0xa5] * 32)
+                    expected[0:5 * pixel_bytes] = b"\x5a" * (5 * pixel_bytes)
+                    assert request(f"memr {0xd0400000 + destination:#x} 32")["data"] == expected.hex()
                 elif args.invalid_blit.startswith(("ddraw-transfer-", "ddraw-transfer16-")):
                     case = args.invalid_blit
                     destination = (0x11fffe if case in ("ddraw-transfer-bounds", "ddraw-transfer16-bounds")

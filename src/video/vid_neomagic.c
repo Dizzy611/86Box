@@ -505,10 +505,9 @@ neomagic_blt(neomagic_t *dev)
            bytes != 2 || !windows_ddraw_key_copy))) ||
         (windows_ddraw_transfer && ((dev->blt_pitch_written & 0x0c) != 0x0c ||
                                     !linear_pitch || (uint64_t) width * bytes > linear_pitch ||
-                                    (bytes == 2 && (width & 1) && height > 1) ||
                                     !width || !height || dev->blt_src ||
                                     linear_end > NM2093_VRAM_SIZE ||
-                                    (uint64_t) width * height * bytes > NM_BLT_DATA)) ||
+                                    (((uint64_t) width * bytes + 3) & ~3ull) * height > NM_BLT_DATA)) ||
         (transfer && !windows_ddraw_transfer &&
          (dev->blt_src || !width || !height)) ||
         (mono && (dev->blt_bitoff || !width || !height)) ||
@@ -706,24 +705,37 @@ neomagic_transfer_write(neomagic_t *dev, uint32_t offset, uint32_t val, unsigned
         return;
     }
     if (dev->transfer_linear) {
-        uint32_t position = dev->transfer_byte_offset;
-        uint32_t row_bytes = dev->transfer_width * dev->transfer_bytes;
-        uint32_t row_position = position % row_bytes;
-        if (size != 4 || (offset != NM_BLT_DATA + position &&
-                          (row_bytes % 4 || offset != NM_BLT_DATA + row_position))) {
+        /*
+         * Each row is consumed as whole dwords and its padding bytes are discarded.
+         * Physical: the coordinate-transfer probes (NMH8A/NMH8U) matched row padding,
+         * an odd-width 16-bit linear transfer stayed busy after a tightly packed
+         * stream (NMH16), and a driver-mediated 347x20 upload matched the padded
+         * model. Driver-derived: the data offset either continues through the
+         * padded stream or restarts at the window base for each row, and the
+         * final dword may be written at the base. No register trace of the
+         * physical linear path exists, and the extent trigger is unmeasured.
+         */
+        uint32_t position     = dev->transfer_byte_offset;
+        uint32_t row_bytes    = dev->transfer_width * dev->transfer_bytes;
+        uint32_t stream_pitch = (row_bytes + 3) & ~3u;
+        uint32_t row_position = position % stream_pitch;
+        uint32_t total        = stream_pitch * dev->transfer_height;
+        if (size != 4 || (offset != NM_BLT_DATA + position && offset != NM_BLT_DATA + row_position &&
+                          !(offset == NM_BLT_DATA && position + 4 >= total))) {
             dev->blt_unsupported = 1;
             pclog("NM2093: unsupported linear transfer data offset=%06x size=%u expected=%06x or row-relative=%06x\n",
                   offset, size, NM_BLT_DATA + position, NM_BLT_DATA + row_position);
             return;
         }
-        uint32_t total = row_bytes * dev->transfer_height;
         for (unsigned i = 0; i < 4 && position + i < total; i++) {
             uint32_t byte_position = position + i;
+            if (byte_position % stream_pitch >= row_bytes)
+                continue;
             uint8_t value = val >> (i * 8);
             if (dev->transfer_keyed && value == dev->transfer_key)
                 continue;
-            uint32_t dst = dev->transfer_x + (byte_position / row_bytes) * dev->transfer_pitch +
-                           byte_position % row_bytes;
+            uint32_t dst = dev->transfer_x + (byte_position / stream_pitch) * dev->transfer_pitch +
+                           byte_position % stream_pitch;
             if (dev->transfer_rop != 0x0c)
                 value = neomagic_rop(dev->transfer_rop, value, dev->svga.vram[dst]);
             dev->svga.vram[dst] = value;
