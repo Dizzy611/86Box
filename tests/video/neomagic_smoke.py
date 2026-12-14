@@ -1,4 +1,18 @@
 #!/usr/bin/env python3
+#
+# 86Box    A hypervisor and IBM PC system emulator that specializes in
+#          running old operating systems and software designed for IBM
+#          PC systems and compatibles from 1981 through fairly recent
+#          system designs based on the PCI bus.
+#
+#          This file is part of the 86Box distribution.
+#
+#          Guest-driven regression test for the NeoMagic MagicGraph 128ZV.
+#
+# Authors: Dizzy O'Malley-Morrison <dizzy@domad.science>
+#
+#          Copyright 2026 Dizzy O'Malley-Morrison.
+#
 """Exercise the experimental NM2093 with a user-supplied ROM and PCI system BIOS."""
 import argparse
 import configparser
@@ -88,6 +102,7 @@ def main():
     parser.add_argument("--work-dir", type=Path, help="Parent for small temporary test files")
     parser.add_argument("--transfer-stream", type=Path, help="Optional observed 48x18 RGB565 transfer data")
     parser.add_argument("--invalid-blit", choices=("control", "bounds", "windows-bounds", "source-bounds", "reverse-underflow",
+        "pattern-bounds", "pattern-overlap", "pattern-pitch", "pattern-xy-phase",
                                                    "extent-linear-bounds", "extent-linear-variant",
                                                    "linear-mono-source-bounds", "linear-mono-dest-bounds",
                                                    "linear-mono-overlap", "linear-mono-pitch",
@@ -326,6 +341,22 @@ fdd_02_type = none
                 request("step 200")
                 _, pixel = image_pixel("vbe101-depth-restored")
                 assert pixel == (0, 0, 255), pixel
+
+                def frames_per_second():
+                    start = request("status")["frames"]
+                    return request("step 1000")["frames"] - start
+
+                # VCLK0: clearing the post divider doubles the refresh rate.
+                assert request("ior 0x3cc 1")["values"][0] & 0x0c == 0
+                request("iow 0x3ce 1 0x98")
+                numerator = request("ior 0x3cf 1")["values"][0]
+                assert numerator & 0x80, numerator
+                rate = frames_per_second()
+                assert 58 <= rate <= 62, rate
+                request(f"iow 0x3ce 2 {(numerator & 0x7f) << 8 | 0x98}")
+                rate = frames_per_second()
+                assert 117 <= rate <= 123, rate
+                request(f"iow 0x3ce 2 {numerator << 8 | 0x98}")
                 request("iow 0x3ce 2 0x0015")
                 request("memw 0xa0000 11")
                 request("memw 0xa4000 33")
@@ -1238,7 +1269,8 @@ fdd_02_type = none
                 mono_source = bytes(((i * 73 + 19) ^ (i * 11)) & 0xff for i in range(62))
                 request(f"memw 0xd010dfff 5a{mono_source.hex()}a5")
                 mono_row = 0xd0000000 + (610 * 800 + 31) * 2
-                for bit_offset, start_bit in ((0, 0), (0x14, 4), (0x28, 8), (0x3c, 12)):
+                # Bit 3 is ignored, as Win98 GDI source pitches require.
+                for bit_offset, start_bit in ((0, 0), (0x14, 4), (0x28, 0), (0x3c, 4)):
                     for row in range(-1, 21):
                         request(f"memw {mono_row + row * 1600:#x} {'3412' * 22}")
                     mmio_write(4, 0x62080e40, 4)
@@ -1362,7 +1394,7 @@ fdd_02_type = none
                     foreground, background = 0xa57c & mask, 0x39e2 & mask
                     source = bytes((i * 43 + (i >> 2) + 71) & 0xff for i in range(height * stride + 4))
                     request(f"memw 0xd010cfff 5a{source.hex()}a5")
-                    start_bit = bit_offset & 15
+                    start_bit = bit_offset & 7
                     pitch = 800
                     dest_row = 0xd0000000 + (630 * pitch + 99) * pixel_bytes
                     for rop in range(16):
@@ -2688,6 +2720,109 @@ fdd_02_type = none
                                        f"{len(initial)}")["data"] == expected.hex()
                 assert request("memr 0xd010d000 256")["data"] == source_data.hex()
 
+                # Idle status as read on the physical 380D.
+                assert request(f"memr {mmio:#x} 4")["data"] == "00080000"
+
+                def rop2(rop, src, dst):
+                    return (((~src & ~dst) if rop & 1 else 0) | ((~src & dst) if rop & 2 else 0) |
+                            ((src & ~dst) if rop & 4 else 0) | ((src & dst) if rop & 8 else 0))
+
+                def pixels(values, size):
+                    return b"".join((v & (0xffff if size == 2 else 0xff)).to_bytes(size, "little")
+                                    for v in values)
+
+                def blt(control, dst, extent, src=0, pitch=0x06400040, fg=0, bg=0, bitoff=0):
+                    mmio_write(4, control, 4)
+                    mmio_write(0x14, pitch, 4)
+                    mmio_write(0x0c, fg, 4)
+                    mmio_write(0x10, bg, 4)
+                    mmio_write(0x20, bitoff, 4)
+                    mmio_write(0x24, src, 4)
+                    order = ((0x30, extent), (0x2c, dst)) if control & 0x10000000 else ((0x2c, dst), (0x30, extent))
+                    for register, value in order:
+                        mmio_write(register, value, 4)
+                    assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1 == 0
+
+                depths = ((1, 0x0d00), (2, 0x0e00))
+                area, source_at, width, height = 0x101d00, 0x108000, 13, 3
+                seed = [(0x4a31 + i * 0x2d7) & 0xffff for i in range(width + 3)]
+                texels = [(0x1357 + i * 0x0b4f) & 0xffff for i in range(64)]
+
+                def check(size, ys, expected_at):
+                    """Compare width+3 pixels per row, one of them left of the rectangle."""
+                    for row in range(-1, ys + 1):
+                        wanted = list(seed)
+                        if 0 <= row < ys:
+                            for col in range(width):
+                                wanted[col + 1] = expected_at(row, col, seed[col + 1])
+                        start = 0xd0000000 + area + row * 800 * size
+                        assert request(f"memr {start:#x} {len(seed) * size}")["data"] == pixels(wanted, size).hex()
+
+                def fill_area(size, ys):
+                    for row in range(-1, ys + 1):
+                        start = 0xd0000000 + area + row * 800 * size
+                        request(f"memw {start:#x} {pixels(seed, size).hex()}")
+
+                for size, depth in depths:
+                    y, x = divmod(area // size, 800)
+                    xy = (y << 16) | (x + 1)
+                    extent = (height << 16) | width
+                    request(f"memw {0xd0000000 + source_at:#x} {pixels(texels, size).hex()}")
+                    # Coordinate fills and copies take any ROP. Sources that the
+                    # ROP ignores are not validated.
+                    for rop in range(16):
+                        uses_source = (rop ^ (rop >> 2)) & 3
+                        fill_area(size, height)
+                        blt(0x62000008 | (rop << 16) | depth, xy, extent, fg=0x5a5a)
+                        check(size, height, lambda row, col, old: rop2(rop, 0x5a5a, old))
+                        fill_area(size, height)
+                        blt(0x62000000 | (rop << 16) | depth, xy, extent,
+                            src=source_at if uses_source else 0x11ffff, pitch=width * size)
+                        check(size, height,
+                              lambda row, col, old: rop2(rop, texels[row * width + col], old))
+                        fill_area(size, height)
+                        last = source_at + ((height - 1) * width + width - 1) * size
+                        blt(0x62000013 | (rop << 16) | depth,
+                            ((y + height - 1) << 16) | (x + width), extent,
+                            src=last if uses_source else 0, pitch=width * size)
+                        check(size, height,
+                              lambda row, col, old: rop2(rop, texels[row * width + col], old))
+                    # Pattern fills: the column follows the destination pixel, the
+                    # row the destination Y or control bits 20-22 in linear form.
+                    mono = bytes((0xcc, 0x66, 0x33, 0x99, 0xf0, 0x81, 0x18, 0x0f))
+                    for is_mono in (0, 1):
+                        request(f"memw {0xd0000000 + source_at:#x} " +
+                                (mono.hex() if is_mono else pixels(texels, size).hex()))
+                        for linear, rop, phase in ((0, 0x0c, y & 7), (0, 0x06, y & 7),
+                                                   (1, 0x0c, 5), (1, 0x05, 2)):
+                            fill_area(size, 10)
+
+                            def pattern(row, col, old):
+                                column = (area // size + 1 + col) & 7
+                                line = (phase + row) & 7
+                                if is_mono:
+                                    value = 0x1234 if mono[line] & (0x80 >> column) else 0xabcd
+                                else:
+                                    value = texels[line * 8 + column]
+                                return rop2(rop, value, old)
+
+                            control = 0x20 | (is_mono << 6) | (rop << 16) | depth
+                            control |= (0x60000000 | (phase << 20)) if linear else 0x62000000
+                            blt(control, area + size if linear else xy, (10 << 16) | width, src=source_at,
+                                pitch=((800 * size) << 16) | 8, fg=0x1234, bg=0xabcd)
+                            check(size, 10, pattern)
+                    # Win98 GDI sets bits 20-23 on some linear fills.
+                    fill_area(size, height)
+                    blt(0x60f60008 | depth, area + size, extent, pitch=(800 * size) << 16, fg=0x0ff0)
+                    check(size, height, lambda row, col, old: old ^ 0x0ff0)
+                    # Monochrome VRAM sources start at bit offset & 7.
+                    stripes = bytes((0xb4, 0x2d, 0x93)) * height
+                    request(f"memw {0xd0000000 + source_at:#x} {stripes.hex()}")
+                    fill_area(size, height)
+                    blt(0x620c0040 | depth, xy, extent, src=source_at, pitch=3, fg=0xffff, bitoff=0x0b)
+                    check(size, height, lambda row, col, old:
+                          0xffff if stripes[row * 3 + (col + 3) // 8] & (0x80 >> ((col + 3) & 7)) else 0)
+
                 request(f"pciw {pci} 0x10 000040d0")
                 assert request(f"memr {mmio:#x} 1")["data"] == "ff"
                 mmio += 0x400000
@@ -2961,7 +3096,7 @@ fdd_02_type = none
                     mmio_write(0x0c, 0xffff, 4)
                     mmio_write(0x10, 0, 4)
                     mmio_write(0x14, 0x06400003, 4)
-                    bit_offset = 0x28 if args.invalid_blit == "vram20-shift-source-bounds" else 0
+                    bit_offset = 0x2f if args.invalid_blit == "vram20-shift-source-bounds" else 0
                     source = (0x11ffff if args.invalid_blit == "vram20-source-bounds" else
                               0x120000 - 60 if args.invalid_blit == "vram20-shift-source-bounds" else 0x10e000)
                     mmio_write(0x20, bit_offset, 4)
@@ -3010,6 +3145,19 @@ fdd_02_type = none
                     mmio_write(0x2c, ((737 << 16) | 223) if args.invalid_blit == "vram-dest-bounds" else 0, 4)
                     mmio_write(0x30, (16 << 16) | 16, 4)
                     assert request("memr 0xd0400000 32")["data"] == destination_before
+                elif args.invalid_blit.startswith("pattern-"):
+                    destination_before = request("memr 0xd0400000 32")["data"]
+                    linear = args.invalid_blit == "pattern-pitch"
+                    control = 0x600c0e20 if linear else 0x620c0e20
+                    if args.invalid_blit == "pattern-xy-phase":
+                        control |= 0x00100000
+                    mmio_write(4, control, 4)
+                    mmio_write(0x14, 0x06420008, 4)
+                    mmio_write(0x24, 0x11ff81 if args.invalid_blit == "pattern-bounds" else
+                                     0 if args.invalid_blit == "pattern-overlap" else 0x10e000, 4)
+                    mmio_write(0x2c, 0, 4)
+                    mmio_write(0x30, (2 << 16) | 8, 4)
+                    assert request("memr 0xd0400000 32")["data"] == destination_before
                 elif args.invalid_blit.startswith("mono-"):
                     mmio_write(4, 0x660c0ec4, 4)
                     mmio_write(0x20, int(args.invalid_blit == "mono-bit-offset"), 4)
@@ -3044,6 +3192,15 @@ fdd_02_type = none
                     assert request("memr 0xd0400000 4")["data"] == "00000000"
                 assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1
                 assert request("memr 0xd051fffe 3")["data"] == "3412ff"
+                # A PCI bus reset (port CF9) releases the busy engine and clears the BARs.
+                request("iow 0xcf9 1 6")
+                assert request(f"pcir {pci} 0x10 4")["data"] == "08000000"
+                request(f"pciw {pci} 0x04 03")
+                request(f"pciw {pci} 0x10 000040d0")
+                for index, value in ((0x09, 0x26), (0x11, 0xc0)):
+                    out(0x3ce, index)
+                    out(0x3cf, value)
+                assert int(request(f"memr {mmio:#x} 1")["data"], 16) & 1 == 0
                 request("quit")
                 wait_for_emulator_exit(process, log)
                 if args.default_video_bios and args.video_bios == "cfm31" and not args.other_video_rom:

@@ -1,4 +1,18 @@
-; Guest-driven VGA checks for neomagic_smoke.py, loaded by the Zappa BIOS.
+;
+; 86Box    A hypervisor and IBM PC system emulator that specializes in
+;          running old operating systems and software designed for IBM
+;          PC systems and compatibles from 1981 through fairly recent
+;          system designs based on the PCI bus.
+;
+;          This file is part of the 86Box distribution.
+;
+;          Guest-driven VGA checks for neomagic_smoke.py, loaded by the
+;          Zappa BIOS.
+;
+; Authors: Dizzy O'Malley-Morrison <dizzy@domad.science>
+;
+;          Copyright 2026 Dizzy O'Malley-Morrison.
+;
 bits 16
 org 0x7c00
 
