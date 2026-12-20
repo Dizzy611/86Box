@@ -14,6 +14,14 @@ static bitmap_t source;
 static uint32_t white[16][16];
 static int waits, blits;
 
+void
+dma_bm_read(uint32_t PhysAddress, uint8_t *DataRead, uint32_t TotalSize, int TransferSize)
+{
+    (void) PhysAddress;
+    (void) TransferSize;
+    memset(DataRead, 0, TotalSize);
+}
+
 bitmap_t *
 create_bitmap(int w, int h)
 {

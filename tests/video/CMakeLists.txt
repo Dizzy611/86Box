@@ -19,6 +19,38 @@ if(BUILD_TESTING)
         target_link_options(neomagic_panel_tests PRIVATE -flto -fwhole-program)
         target_link_libraries(neomagic_panel_tests PRIVATE m)
         add_test(NAME Video.NeoMagicPanel COMMAND neomagic_panel_tests)
+
+        add_executable(neomagic_address_tests
+            vid_neomagic_address_test.c
+            ../../src/video/vid_svga.c
+            ../../src/video/vid_svga_render.c
+            ../../src/video/vid_dstn.c
+        )
+        target_include_directories(neomagic_address_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/include
+            ${PROJECT_SOURCE_DIR}/src/cpu
+            ${PROJECT_BINARY_DIR}/src/include
+        )
+        target_compile_options(neomagic_address_tests PRIVATE -O2 -flto -fwhole-program)
+        target_link_options(neomagic_address_tests PRIVATE -flto -fwhole-program)
+        target_link_libraries(neomagic_address_tests PRIVATE m)
+        add_test(NAME Video.NeoMagicAddress COMMAND neomagic_address_tests)
+
+        add_executable(neomagic_accel_tests
+            vid_neomagic_accel_test.c
+            ../../src/video/vid_svga.c
+            ../../src/video/vid_svga_render.c
+            ../../src/video/vid_dstn.c
+        )
+        target_include_directories(neomagic_accel_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/include
+            ${PROJECT_SOURCE_DIR}/src/cpu
+            ${PROJECT_BINARY_DIR}/src/include
+        )
+        target_compile_options(neomagic_accel_tests PRIVATE -O2 -flto -fwhole-program)
+        target_link_options(neomagic_accel_tests PRIVATE -flto -fwhole-program)
+        target_link_libraries(neomagic_accel_tests PRIVATE m)
+        add_test(NAME Video.NeoMagic2200Accel COMMAND neomagic_accel_tests)
     endif()
 
     add_executable(s3_display_tests
