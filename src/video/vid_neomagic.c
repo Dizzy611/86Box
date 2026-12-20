@@ -38,6 +38,14 @@
 #include "cpu.h"
 #include "vid_dstn.h"
 
+enum {
+    NEOMAGIC_NM2093 = 0,
+    NEOMAGIC_NM2200 = 1
+};
+
+#define NEOMAGIC_MODEL_MASK             0x00ffu
+#define NEOMAGIC_ONBOARD                0x0100u
+
 #define NM2093_380D_ROM                 "roms/video/neomagic/380d.rom"
 #define NM2093_CFM31_ROM                "roms/video/neomagic/cfm31.rom"
 #define NM2093_VRAM_SIZE                0x120000
@@ -135,31 +143,46 @@ neomagic_log(const char *fmt, ...)
 #endif
 
 typedef struct neomagic_t {
-    svga_t        svga;
-    rom_t         rom;
-    mem_mapping_t linear_mapping;
-    mem_mapping_t mmio_mapping;
-    pc_timer_t    gr_a1_timer;
-    pc_timer_t    blt_timer;
-    void         *i2c;
-    void         *ddc;
-    uint8_t       gr_a1_clock;
-    uint8_t       panel_id;
-    uint8_t       panel_scaling;
-    uint8_t       monitor; /* An external monitor is attached. */
-    bitmap_t     *panel_buf;
-    dstn_t       *dstn;
-    atomic_int    panel_controls;
-    int           applied_controls;
-    int           instance;
-    uint64_t      panel_tsc;
-    uint8_t       gr[256];
-    uint8_t       pci_slot;
-    uint8_t       pci_command;
-    uint8_t       int_line;
-    uint8_t       onboard;
-    uint32_t      fb_bar;
-    uint32_t      rom_bar;
+    svga_t          svga;
+    rom_t           rom;
+    mem_mapping_t   linear_mapping;
+    mem_mapping_t   mmio_mapping;
+    pc_timer_t      gr_a1_timer;
+    pc_timer_t      blt_timer;
+    void           *i2c;
+    void           *ddc;
+    const device_t *device;
+    const char     *log_prefix;
+    uint8_t         model;
+    uint8_t         gr_a1_clock;
+    uint8_t         panel_id;
+    uint8_t         panel_scaling;
+    uint8_t         monitor; /* An external monitor is attached. */
+    bitmap_t       *panel_buf;
+    dstn_t         *dstn;
+    atomic_int      panel_controls;
+    int             applied_controls;
+    int             instance;
+    uint64_t        panel_tsc;
+    uint8_t         gr[256];
+    uint8_t         pci_slot;
+    uint8_t         pci_command;
+    uint8_t         int_line;
+    uint8_t         onboard;
+    uint16_t        pci_device_id;
+    uint8_t         pci_revision;
+    uint8_t         chip_id;
+    uint16_t        default_cursor_addr;
+    uint32_t        vram_size;
+    uint32_t        vram_alloc;
+    uint32_t        address_mask;
+    uint32_t        aperture_size;
+    uint32_t        linear_size;
+    uint32_t        mmio_offset;
+    uint32_t        mmio_size;
+    uint32_t        mmio_base;
+    uint32_t        fb_bar;
+    uint32_t        rom_bar;
     /* Device reset clears everything from here to the end of the structure. */
     uint64_t vram_write_deadline;
     uint32_t vram_write_addr;
@@ -389,14 +412,25 @@ neomagic_mapping(neomagic_t *dev)
 {
     dev->vram_write_deadline = 0;
     if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x80) && dev->fb_bar)
-        mem_mapping_set_addr(&dev->linear_mapping, dev->fb_bar, 0x200000);
+        mem_mapping_set_addr(&dev->linear_mapping, dev->fb_bar, dev->linear_size);
     else
         mem_mapping_disable(&dev->linear_mapping);
 
-    if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x40) && dev->fb_bar)
-        mem_mapping_set_addr(&dev->mmio_mapping, dev->fb_bar + 0x200000, 0x200000);
-    else
-        mem_mapping_disable(&dev->mmio_mapping);
+    switch (dev->model) {
+        case NEOMAGIC_NM2093:
+            if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x40) && dev->fb_bar) {
+                dev->mmio_base = dev->fb_bar + dev->mmio_offset;
+                mem_mapping_set_addr(&dev->mmio_mapping, dev->mmio_base, dev->mmio_size);
+            } else {
+                dev->mmio_base = 0;
+                mem_mapping_disable(&dev->mmio_mapping);
+            }
+            break;
+        default:
+            dev->mmio_base = 0;
+            mem_mapping_disable(&dev->mmio_mapping);
+            break;
+    }
 
     if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->rom_bar & 1))
         mem_mapping_set_addr(&dev->rom.mapping, dev->rom_bar & 0xffff0000, 0x10000);
@@ -444,7 +478,7 @@ neomagic_cursor_draw(svga_t *svga, int displine)
 
     if (svga->interlace && svga->hwcursor_oddeven)
         address += NM_CURSOR_ROW_BYTES;
-    if (address + NM_CURSOR_ROW_BYTES <= NM2093_VRAM_SIZE && displine >= 0 && displine < 2048 && svga->monitor->target_buffer && svga->monitor->target_buffer->line[displine]) {
+    if (address + NM_CURSOR_ROW_BYTES <= dev->vram_size && displine >= 0 && displine < 2048 && svga->monitor->target_buffer && svga->monitor->target_buffer->line[displine]) {
         uint32_t fg = neomagic_cursor_color(neomagic_cursor_reg(dev, NM_CURSOR_FG));
         uint32_t bg = neomagic_cursor_color(neomagic_cursor_reg(dev, NM_CURSOR_BG));
         for (unsigned x = 0; x < NM_CURSOR_SIZE; x++) {
@@ -609,18 +643,29 @@ neomagic_controls(int brightness, int contrast)
     return brightness | (contrast << 8);
 }
 
+static const device_t *const neomagic_devices[] = {
+    &neomagic_nm2093_onboard_device,
+    &neomagic_nm2093_device
+};
+
 static neomagic_t *
 neomagic_panel_for_monitor(const monitor_t *monitor)
 {
     if (!monitor)
         return NULL;
-    neomagic_t *dev = device_get_priv(&neomagic_nm2093_onboard_device);
-    if (dev && dev->svga.monitor == monitor && dev->dstn)
-        return dev;
-    for (int i = 1; i <= GFXCARD_MAX; i++) {
-        dev = device_get_priv_inst(&neomagic_nm2093_device, i);
-        if (dev && dev->svga.monitor == monitor && dev->dstn)
-            return dev;
+    for (size_t d = 0; d < sizeof(neomagic_devices) / sizeof(neomagic_devices[0]); d++) {
+        const device_t *card = neomagic_devices[d];
+        if (card->local & NEOMAGIC_ONBOARD) {
+            neomagic_t *dev = device_get_priv(card);
+            if (dev && dev->svga.monitor == monitor && dev->dstn)
+                return dev;
+        } else {
+            for (int i = 1; i <= GFXCARD_MAX; i++) {
+                neomagic_t *dev = device_get_priv_inst(card, i);
+                if (dev && dev->svga.monitor == monitor && dev->dstn)
+                    return dev;
+            }
+        }
     }
     return NULL;
 }
@@ -649,8 +694,7 @@ neomagic_dstn_set(const monitor_t *monitor, int brightness, int contrast, int sa
     atomic_store(&dev->panel_controls, controls);
     if (save) {
         device_context_t context;
-        const device_t *card = dev->onboard ? &neomagic_nm2093_onboard_device : &neomagic_nm2093_device;
-        device_set_context(&context, card, dev->instance);
+        device_set_context(&context, dev->device, dev->instance);
         config_set_int(context.name, "dstn_brightness", controls & 255);
         config_set_int(context.name, "dstn_contrast", controls >> 8);
     }
@@ -839,12 +883,12 @@ neomagic_overlay_draw(svga_t *svga, int displine)
         end = svga->hdisp;
     if (end > 2048 - svga->x_add)
         end = 2048 - svga->x_add;
-    if (row >= NM2093_VRAM_SIZE)
+    if (row >= dev->vram_size)
         return;
 
     /* Limit both taps to the current row. A YUY2 fetch needs a full pair. */
     int      rgb    = gr[0xb0] & NM_OVERLAY_RGB;
-    uint32_t bytes  = MIN(overlay->pitch, NM2093_VRAM_SIZE - row);
+    uint32_t bytes  = MIN(overlay->pitch, dev->vram_size - row);
     uint32_t pixels = rgb ? bytes / 2 : (bytes / 4) * 2;
 
     for (int x = start; x < end; x++) {
@@ -865,7 +909,7 @@ neomagic_overlay_draw(svga_t *svga, int displine)
 }
 
 static int
-neomagic_blt_rect_valid(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
+neomagic_blt_rect_valid(uint32_t vram_size, uint32_t x, uint32_t y, uint32_t width, uint32_t height,
                         uint32_t pitch, uint32_t bytes, int reverse_x, int reverse_y)
 {
     if (!width || !height)
@@ -874,7 +918,7 @@ neomagic_blt_rect_valid(uint32_t x, uint32_t y, uint32_t width, uint32_t height,
         return 0;
     uint64_t right  = reverse_x ? (uint64_t) x + 1 : (uint64_t) x + width;
     uint64_t bottom = reverse_y ? y : (uint64_t) y + height - 1;
-    return right <= pitch && (bottom * pitch + right) * bytes <= NM2093_VRAM_SIZE;
+    return right <= pitch && (bottom * pitch + right) * bytes <= vram_size;
 }
 
 static void
@@ -992,7 +1036,7 @@ neomagic_blt_pattern(neomagic_t *dev, uint32_t pitch, uint32_t bytes)
     uint32_t length    = mono ? 8 : 64 * bytes;
     uint64_t end       = (uint64_t) first + (uint64_t) (height ? height - 1 : 0) * dst_pitch + (uint64_t) width * bytes;
 
-    if ((!pitch && !linear) || !bytes || !width || !height || (uint64_t) dev->blt_src + length > NM2093_VRAM_SIZE || end > NM2093_VRAM_SIZE || (dev->blt_src < end && dev->blt_src + length > first))
+    if ((!pitch && !linear) || !bytes || !width || !height || (uint64_t) dev->blt_src + length > dev->vram_size || end > dev->vram_size || (dev->blt_src < end && dev->blt_src + length > first))
         return 0;
     if (keyed && !mono && (dev->blt_key_written != 0x03 || (bytes == 1 && (dev->blt_key_writes & 0xff) != (dev->blt_key_writes >> 8))))
         return 0;
@@ -1047,7 +1091,7 @@ neomagic_blt_log_reject(neomagic_t *dev)
         return 0;
     if (dev->blt_rejects++ < NM_REJECT_LOG_MAX)
         return 1;
-    pclog("NM2093: further unsupported commands are not logged\n");
+    pclog("%s: further unsupported commands are not logged\n", dev->log_prefix);
     return 0;
 }
 
@@ -1102,9 +1146,9 @@ neomagic_blt(neomagic_t *dev)
      * (the destination case is driver-derived).
      */
     if (!(control & NM_BLT_SRC_XY))
-        dev->blt_src &= NM2093_ADDRESS_MASK;
+        dev->blt_src &= dev->address_mask;
     if (!(control & NM_BLT_DST_XY))
-        dev->blt_dst &= NM2093_ADDRESS_MASK;
+        dev->blt_dst &= dev->address_mask;
     uint32_t pitch = widths[(control >> 10) & 7];
     uint32_t depth = (control >> 8) & 3;
     uint32_t x = dev->blt_dst & 0xffff, y = dev->blt_dst >> 16;
@@ -1176,8 +1220,8 @@ neomagic_blt(neomagic_t *dev)
     uint64_t linear_src_before       = (linear_y_dec ? linear_src_rows : 0) + (linear_x_dec ? linear_cols : 0);
     uint64_t linear_dst_after        = (linear_y_dec ? 0 : linear_dst_rows) + (linear_x_dec ? 0 : linear_cols) + bytes;
     uint64_t linear_src_after        = (linear_y_dec ? 0 : linear_src_rows) + (linear_x_dec ? 0 : linear_cols) + bytes;
-    int      linear_dst_outside      = dev->blt_dst < linear_dst_before || dev->blt_dst + linear_dst_after > NM2093_VRAM_SIZE;
-    int      linear_src_outside      = dev->blt_src < linear_src_before || dev->blt_src + linear_src_after > NM2093_VRAM_SIZE;
+    int      linear_dst_outside      = dev->blt_dst < linear_dst_before || dev->blt_dst + linear_dst_after > dev->vram_size;
+    int      linear_src_outside      = dev->blt_src < linear_src_before || dev->blt_src + linear_src_after > dev->vram_size;
     uint64_t dst_start               = ((uint64_t) y * pitch + x) * bytes;
     uint64_t dst_end                 = ((uint64_t) (y + (height ? height - 1 : 0)) * pitch + x + width) * bytes;
     /*
@@ -1195,19 +1239,19 @@ neomagic_blt(neomagic_t *dev)
         && (dev->blt_pitch_written != 0x0f || !linear_src_pitch || linear_src_pitch % bytes
             || (uint64_t) width * bytes > linear_src_pitch);
 
-    neomagic_log("NM2093: blit control=%08x dst=%08x extent=%08x src=%08x bitoff=%08x fg=%08x bg=%08x pitch=%08x\n",
-                 control, dev->blt_dst, dev->blt_extent, dev->blt_src, dev->blt_bitoff,
+    neomagic_log("%s: blit control=%08x dst=%08x extent=%08x src=%08x bitoff=%08x fg=%08x bg=%08x pitch=%08x\n",
+                 dev->log_prefix, control, dev->blt_dst, dev->blt_extent, dev->blt_src, dev->blt_bitoff,
                  dev->blt_fg, dev->blt_bg, dev->blt_pitch_writes);
     /* Host-monochrome bits arrive through the data window, not blt_src. */
     if (pattern && !dev->transfer_active && neomagic_blt_pattern(dev, pitch, bytes))
         return;
-    if (dev->transfer_active || (!fill && !copy && !transfer && !mono && !vram_mono && !linear_host_mono) || (!pitch && !linear_addressing) || !bytes || (linear_fill && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || dev->blt_dst % bytes || linear_pitch % bytes || !width || !height || linear_end > NM2093_VRAM_SIZE)) || (windows_ddraw_copy && (((dev->blt_pitch_written & 0x0c) != 0x0c) || !linear_pitch || !width || !height || dev->blt_dst % bytes || linear_pitch % bytes || (uint64_t) width * bytes > linear_pitch || ((linear_copy_uses_source || windows_ddraw_key_copy) && (dev->blt_src % bytes || linear_src_pitch_invalid)) || linear_dst_outside || ((linear_copy_uses_source || windows_ddraw_key_copy) && (linear_src_outside || (!linear_x_dec && !linear_y_dec && dev->blt_src < linear_end && dev->blt_dst < linear_src_end && (windows_ddraw_key_copy || linear_pitch != linear_src_pitch || (dev->blt_dst > dev->blt_src && neomagic_linear_rows_overlap(dev->blt_dst - dev->blt_src, linear_pitch, width * bytes, height)))))))) || ((windows_ddraw_key_copy || windows_ddraw_key_transfer) && (dev->blt_key_written != 0x03 || dev->blt_bitoff || (bytes == 1 ? (dev->blt_key_writes & 0xff) != (dev->blt_key_writes >> 8) : bytes != 2))) || (windows_ddraw_transfer && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || (uint64_t) width * bytes > linear_pitch || !width || !height || dev->blt_src || linear_end > NM2093_VRAM_SIZE || (((uint64_t) width * bytes + 3) & ~3ull) * height > NM_BLT_DATA)) || (transfer && !windows_ddraw_transfer && (dev->blt_src || !width || !height)) || ((mono || linear_host_mono) && (!width || !height)) || ((mono || linear_host_mono) && (dev->blt_bitoff > 7 || (dev->blt_bitoff && height > 1))) || (linear_host_mono && (dev->blt_dst % bytes || linear_end > NM2093_VRAM_SIZE || (height > 1 && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || linear_pitch % bytes)))) || (windows_copy && windows_uses_source && width && height && (dev->blt_src < windows_reverse_span || (uint64_t) dev->blt_src + bytes > NM2093_VRAM_SIZE)) || (windows_forward && windows_uses_source && width && height && windows_forward_end > NM2093_VRAM_SIZE) || (linear_mono && (dev->blt_pitch_written != 0x0f || !linear_pitch || !linear_src_pitch || !width || !height || dev->blt_dst % bytes || linear_pitch % bytes || linear_end > NM2093_VRAM_SIZE || source_end > NM2093_VRAM_SIZE || (dev->blt_src < linear_end && source_end > dev->blt_dst))) || (vram_mono && !linear_mono && width && height && (source_end > NM2093_VRAM_SIZE || (dev->blt_src < dst_end && source_end > dst_start))) || (!linear_fill && !linear_mono && !linear_host_mono && !windows_ddraw_copy && !windows_ddraw_transfer && !neomagic_blt_rect_valid(x, y, width, height, pitch, bytes, reverse_x, reverse_y)) || (copy && !windows_ddraw_copy && !windows_copy && !windows_forward && !neomagic_blt_rect_valid(src_x, src_y, width, height, pitch, bytes, reverse_x, reverse_y))) {
+    if (dev->transfer_active || (!fill && !copy && !transfer && !mono && !vram_mono && !linear_host_mono) || (!pitch && !linear_addressing) || !bytes || (linear_fill && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || dev->blt_dst % bytes || linear_pitch % bytes || !width || !height || linear_end > dev->vram_size)) || (windows_ddraw_copy && (((dev->blt_pitch_written & 0x0c) != 0x0c) || !linear_pitch || !width || !height || dev->blt_dst % bytes || linear_pitch % bytes || (uint64_t) width * bytes > linear_pitch || ((linear_copy_uses_source || windows_ddraw_key_copy) && (dev->blt_src % bytes || linear_src_pitch_invalid)) || linear_dst_outside || ((linear_copy_uses_source || windows_ddraw_key_copy) && (linear_src_outside || (!linear_x_dec && !linear_y_dec && dev->blt_src < linear_end && dev->blt_dst < linear_src_end && (windows_ddraw_key_copy || linear_pitch != linear_src_pitch || (dev->blt_dst > dev->blt_src && neomagic_linear_rows_overlap(dev->blt_dst - dev->blt_src, linear_pitch, width * bytes, height)))))))) || ((windows_ddraw_key_copy || windows_ddraw_key_transfer) && (dev->blt_key_written != 0x03 || dev->blt_bitoff || (bytes == 1 ? (dev->blt_key_writes & 0xff) != (dev->blt_key_writes >> 8) : bytes != 2))) || (windows_ddraw_transfer && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || (uint64_t) width * bytes > linear_pitch || !width || !height || dev->blt_src || linear_end > dev->vram_size || (((uint64_t) width * bytes + 3) & ~3ull) * height > NM_BLT_DATA)) || (transfer && !windows_ddraw_transfer && (dev->blt_src || !width || !height)) || ((mono || linear_host_mono) && (!width || !height)) || ((mono || linear_host_mono) && (dev->blt_bitoff > 7 || (dev->blt_bitoff && height > 1))) || (linear_host_mono && (dev->blt_dst % bytes || linear_end > dev->vram_size || (height > 1 && ((dev->blt_pitch_written & 0x0c) != 0x0c || !linear_pitch || linear_pitch % bytes)))) || (windows_copy && windows_uses_source && width && height && (dev->blt_src < windows_reverse_span || (uint64_t) dev->blt_src + bytes > dev->vram_size)) || (windows_forward && windows_uses_source && width && height && windows_forward_end > dev->vram_size) || (linear_mono && (dev->blt_pitch_written != 0x0f || !linear_pitch || !linear_src_pitch || !width || !height || dev->blt_dst % bytes || linear_pitch % bytes || linear_end > dev->vram_size || source_end > dev->vram_size || (dev->blt_src < linear_end && source_end > dev->blt_dst))) || (vram_mono && !linear_mono && width && height && (source_end > dev->vram_size || (dev->blt_src < dst_end && source_end > dst_start))) || (!linear_fill && !linear_mono && !linear_host_mono && !windows_ddraw_copy && !windows_ddraw_transfer && !neomagic_blt_rect_valid(dev->vram_size, x, y, width, height, pitch, bytes, reverse_x, reverse_y)) || (copy && !windows_ddraw_copy && !windows_copy && !windows_forward && !neomagic_blt_rect_valid(dev->vram_size, src_x, src_y, width, height, pitch, bytes, reverse_x, reverse_y))) {
         if (neomagic_blt_log_reject(dev))
-            pclog("NM2093: unsupported blit control=%08x dst=%08x extent=%08x src=%08x bitoff=%08x fg=%08x bg=%08x clip=%08x/%08x transfer_active=%u pitch=%08x/%02x key=%04x/%02x\n",
-                  control, dev->blt_dst, dev->blt_extent, dev->blt_src, dev->blt_bitoff, dev->blt_fg, dev->blt_bg,
+            pclog("%s: unsupported blit control=%08x dst=%08x extent=%08x src=%08x bitoff=%08x fg=%08x bg=%08x clip=%08x/%08x transfer_active=%u pitch=%08x/%02x key=%04x/%02x\n",
+                  dev->log_prefix, control, dev->blt_dst, dev->blt_extent, dev->blt_src, dev->blt_bitoff, dev->blt_fg, dev->blt_bg,
                   dev->blt_clip_lt, dev->blt_clip_rb, dev->transfer_active, dev->blt_pitch_writes,
                   dev->blt_pitch_written, dev->blt_key_writes, dev->blt_key_written);
-        neomagic_log("NM2093: clip lt=%08x rb=%08x\n", dev->blt_clip_lt, dev->blt_clip_rb);
+        neomagic_log("%s: clip lt=%08x rb=%08x\n", dev->log_prefix, dev->blt_clip_lt, dev->blt_clip_rb);
         dev->transfer_active = 0;
         return;
     }
@@ -1380,7 +1424,7 @@ static void
 neomagic_transfer_write(neomagic_t *dev, uint32_t offset, uint32_t val, unsigned size)
 {
     if (!dev->transfer_active) {
-        neomagic_log("NM2093: transfer data without active command offset=%06x size=%u\n", offset, size);
+        neomagic_log("%s: transfer data without active command offset=%06x size=%u\n", dev->log_prefix, offset, size);
         return;
     }
     /*
@@ -1390,7 +1434,7 @@ neomagic_transfer_write(neomagic_t *dev, uint32_t offset, uint32_t val, unsigned
      */
     if (size != 4) {
         if (neomagic_blt_log_reject(dev))
-            pclog("NM2093: unsupported transfer data offset=%06x size=%u\n", offset, size);
+            pclog("%s: unsupported transfer data offset=%06x size=%u\n", dev->log_prefix, offset, size);
         dev->transfer_active = 0;
         return;
     }
@@ -1545,7 +1589,7 @@ static uint8_t
 neomagic_mmio_read(uint32_t addr, void *priv)
 {
     neomagic_t *dev    = priv;
-    uint32_t    offset = addr - dev->fb_bar - 0x200000;
+    uint32_t    offset = addr - dev->mmio_base;
     uint32_t   *reg    = neomagic_blt_register(dev, offset);
 
     /*
@@ -1569,7 +1613,7 @@ static void
 neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
 {
     neomagic_t *dev    = priv;
-    uint32_t    offset = addr - dev->fb_bar - 0x200000;
+    uint32_t    offset = addr - dev->mmio_base;
     uint32_t   *reg    = neomagic_blt_register(dev, offset);
 
     if (offset >= NM_CURSOR_CONTROL && offset < NM_CURSOR_CONTROL + sizeof(dev->cursor_regs)) {
@@ -1596,7 +1640,7 @@ neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
         if ((linear_trigger && offset == NM_BLT_DST + 3) || (!linear_trigger && offset == NM_BLT_EXTENT + 3))
             neomagic_blt(dev);
     } else {
-        neomagic_log("NM2093: unimplemented MMIO write offset=%06x value=%02x\n", offset, val);
+        neomagic_log("%s: unimplemented MMIO write offset=%06x value=%02x\n", dev->log_prefix, offset, val);
     }
 }
 
@@ -1616,7 +1660,7 @@ static void
 neomagic_mmio_writew(uint32_t addr, uint16_t val, void *priv)
 {
     neomagic_t *dev    = priv;
-    uint32_t    offset = addr - dev->fb_bar - 0x200000;
+    uint32_t    offset = addr - dev->mmio_base;
     if (offset >= NM_BLT_DATA) {
         neomagic_transfer_write(dev, offset, val, 2);
         return;
@@ -1629,7 +1673,7 @@ static void
 neomagic_mmio_writel(uint32_t addr, uint32_t val, void *priv)
 {
     neomagic_t *dev    = priv;
-    uint32_t    offset = addr - dev->fb_bar - 0x200000;
+    uint32_t    offset = addr - dev->mmio_base;
     if (offset >= NM_BLT_DATA) {
         neomagic_transfer_write(dev, offset, val, 4);
         return;
@@ -1772,50 +1816,63 @@ neomagic_in(uint16_t addr, void *priv)
     if (addr == 0x3cf && svga->gdcaddr >= 9) {
         uint8_t index = svga->gdcaddr;
         uint8_t value;
-        if (index == 9)
+        if (index == 9) {
             value = dev->gr[9];
-        else if (dev->gr[9] != 0x26)
+        } else if (dev->gr[9] != 0x26) {
             value = 0xff;
-        else if (index == 0xa1) {
-            value = (dev->gr[0xa1] & ~(0x80 | NM_DDC_SCL_IN | NM_DDC_SDA_IN)) | dev->gr_a1_clock;
-            if (i2c_gpio_get_scl(dev->i2c))
-                value |= NM_DDC_SCL_IN;
-            if (i2c_gpio_get_sda(dev->i2c))
-                value |= NM_DDC_SDA_IN;
-        } else if (index == 0x40) {
-            /*
-             * GR40 bit 0 follows the engine's busy state (a 380D, polled between MMIO status reads,
-             * read 01h for every busy sample and 00h for every idle one; NEOM.DLL tests GR40 & 05h
-             * before each Blt and Flip). Bit 2 was never seen set.
-             */
-            value = (dev->gr[0x40] & ~0x01) | (neomagic_blt_busy(dev) ? 0x01 : 0x00);
-        } else
-            value = dev->gr[index];
+        } else {
+            switch (index) {
+                case 0x40:
+                    /*
+                     * GR40 bit 0 follows the engine's busy state (a 380D, polled between MMIO status reads,
+                     * read 01h for every busy sample and 00h for every idle one; NEOM.DLL tests GR40 & 05h
+                     * before each Blt and Flip). Bit 2 was never seen set.
+                     */
+                    value = (dev->gr[0x40] & ~0x01) | (neomagic_blt_busy(dev) ? 0x01 : 0x00);
+                    break;
+                case 0xa1:
+                    value = (dev->gr[0xa1] & ~(0x80 | NM_DDC_SCL_IN | NM_DDC_SDA_IN)) | dev->gr_a1_clock;
+                    if (i2c_gpio_get_scl(dev->i2c))
+                        value |= NM_DDC_SCL_IN;
+                    if (i2c_gpio_get_sda(dev->i2c))
+                        value |= NM_DDC_SDA_IN;
+                    break;
+                default:
+                    value = dev->gr[index];
+                    break;
+            }
+        }
         if (index != 0xa1 && index != 0x40) {
-            neomagic_log("NM2093 %04x:%08x GR%02x -> %02x (lock %02x)\n",
-                         CS, cpu_state.pc, index, value, dev->gr[9]);
+            neomagic_log("%s %04x:%08x GR%02x -> %02x (lock %02x)\n",
+                         dev->log_prefix, CS, cpu_state.pc, index, value, dev->gr[9]);
         }
         return value;
     }
     if (addr == 0x3d4)
         return svga->crtcreg;
     if (addr == 0x3d5) {
-        if (svga->crtcreg == 0x1a && dev->gr[9] == 0x26)
-            return 0x43;
-        /*
-         * Panel ID straps on bits 2-0: the IBM VBIOS reads them when the
-         * system BIOS does not answer INT 15h 5F40h. It sets GR17 bit 3
-         * first, but a physical 380D returns them with the bit clear too.
-         */
-        if (svga->crtcreg == 0x2e && dev->gr[9] == 0x26)
-            return (svga->crtc[0x2e] & ~0x07) | dev->panel_id;
-        /*
-         * Bit 1: the panel power-down sequence has finished. The IBM VBIOS
-         * requests it with GR1C bit 3 and waits for this bit before powering
-         * the panel up or down again. Inferred; the sequence takes no time.
-         */
-        if (svga->crtcreg == 0x25 && dev->gr[9] == 0x26)
-            return (svga->crtc[0x25] & ~0x02) | ((dev->gr[0x1c] & 0x08) ? 0x02 : 0x00);
+        if (dev->gr[9] == 0x26) {
+            switch (svga->crtcreg) {
+                case 0x1a:
+                    return dev->chip_id;
+                case 0x25:
+                    /*
+                     * Bit 1: the panel power-down sequence has finished. The IBM VBIOS
+                     * requests it with GR1C bit 3 and waits for this bit before powering
+                     * the panel up or down again. Inferred; the sequence takes no time.
+                     */
+                    return (svga->crtc[0x25] & ~0x02) | ((dev->gr[0x1c] & 0x08) ? 0x02 : 0x00);
+                case 0x2e:
+                    /*
+                     * Panel ID straps on bits 2-0: the IBM VBIOS reads them when the
+                     * system BIOS does not answer INT 15h 5F40h. It sets GR17 bit 3
+                     * first, but a physical 380D returns them with the bit clear too.
+                     */
+                    return (svga->crtc[0x2e] & ~0x07) | dev->panel_id;
+                default:
+                    break;
+            }
+        }
         return svga->crtc[svga->crtcreg];
     }
     return svga_in(addr, svga);
@@ -1841,52 +1898,65 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
 
     if (addr == 0x3cf && svga->gdcaddr >= 9) {
         uint8_t index = svga->gdcaddr;
-        neomagic_log("NM2093 %04x:%08x GR%02x <- %02x (lock %02x)\n",
-                     CS, cpu_state.pc, index, val, dev->gr[9]);
+        neomagic_log("%s %04x:%08x GR%02x <- %02x (lock %02x)\n",
+                     dev->log_prefix, CS, cpu_state.pc, index, val, dev->gr[9]);
         if (index == 9 || dev->gr[9] == 0x26) {
             dev->gr[index] = val;
-            if (index == 0x82) {
-                dev->cursor_regs[0] = val;
-                neomagic_cursor_update(dev);
-            }
-            /*
-             * Position and colours through the graphics controller, for when
-             * the MMIO window is off (driver-derived: the Win3.1 24bpp driver).
-             */
-            if (index >= 0x70 && index <= 0x79) {
-                static const uint16_t cursor_alias[10] = {
-                    NM_CURSOR_X, NM_CURSOR_X + 1, NM_CURSOR_Y, NM_CURSOR_Y + 1,
-                    NM_CURSOR_BG, NM_CURSOR_BG + 1, NM_CURSOR_BG + 2,
-                    NM_CURSOR_FG, NM_CURSOR_FG + 1, NM_CURSOR_FG + 2
-                };
-                dev->cursor_regs[cursor_alias[index - 0x70] - NM_CURSOR_CONTROL] = val;
-                neomagic_cursor_update(dev);
-            }
-            if (index == 0x11)
-                neomagic_mapping(dev);
-            if (index == 0xa1)
-                neomagic_ddc_update(dev);
-            /*
-             * Power states from the IBM VBIOS VBE 4F10h code: standby writes
-             * bit 4, suspend bit 5, off both, which matches the usual DPMS
-             * horizontal and vertical sync disables (inferred).
-             */
-            if (index == 0x1a || index == 0x20)
-                neomagic_output_update(dev);
-            if (index == 0x15) {
-                svga->read_bank = svga->write_bank = (uint32_t) val << 14;
-                dev->vram_write_deadline = 0;
-            }
-            if (index >= 0xb0 && index <= 0xc7) {
-                if (index == 0xb0 && (val & NM_OVERLAY_ENABLE) && !neomagic_overlay_supported(dev->gr))
-                    neomagic_log("NM2093: unsupported overlay control %02x\n", val);
-                if (index == 0xc4 && val)
-                    neomagic_log("NM2093: unsupported overlay brightness %02x\n", val);
-                neomagic_overlay_update(dev);
-            }
-            if (index == 0x0e || index == 0x0f || index == 0x90 || (index >= 0x98 && index <= 0x9f)) {
-                svga->fullchange = svga->monitor->mon_changeframecount;
-                svga_recalctimings(svga);
+            switch (index) {
+                case 0x0e:
+                case 0x0f:
+                case 0x90:
+                case 0x98 ... 0x9f:
+                    svga->fullchange = svga->monitor->mon_changeframecount;
+                    svga_recalctimings(svga);
+                    break;
+                case 0x11:
+                    neomagic_mapping(dev);
+                    break;
+                case 0x15:
+                    svga->read_bank = svga->write_bank = (uint32_t) val << 14;
+                    dev->vram_write_deadline           = 0;
+                    break;
+                case 0x1a:
+                case 0x20:
+                    /*
+                     * Power states from the IBM VBIOS VBE 4F10h code: standby writes
+                     * bit 4, suspend bit 5, off both, which matches the usual DPMS
+                     * horizontal and vertical sync disables (inferred).
+                     */
+                    neomagic_output_update(dev);
+                    break;
+                case 0x70 ... 0x79:
+                    /*
+                     * Position and colours through the graphics controller, for when
+                     * the MMIO window is off (driver-derived: the Win3.1 24bpp driver).
+                     */
+                    {
+                        static const uint16_t cursor_alias[10] = {
+                            NM_CURSOR_X, NM_CURSOR_X + 1, NM_CURSOR_Y, NM_CURSOR_Y + 1,
+                            NM_CURSOR_BG, NM_CURSOR_BG + 1, NM_CURSOR_BG + 2,
+                            NM_CURSOR_FG, NM_CURSOR_FG + 1, NM_CURSOR_FG + 2
+                        };
+                        dev->cursor_regs[cursor_alias[index - 0x70] - NM_CURSOR_CONTROL] = val;
+                        neomagic_cursor_update(dev);
+                    }
+                    break;
+                case 0x82:
+                    dev->cursor_regs[0] = val;
+                    neomagic_cursor_update(dev);
+                    break;
+                case 0xa1:
+                    neomagic_ddc_update(dev);
+                    break;
+                case 0xb0 ... 0xc7:
+                    if (index == 0xb0 && (val & NM_OVERLAY_ENABLE) && !neomagic_overlay_supported(dev->gr))
+                        neomagic_log("%s: unsupported overlay control %02x\n", dev->log_prefix, val);
+                    if (index == 0xc4 && val)
+                        neomagic_log("%s: unsupported overlay brightness %02x\n", dev->log_prefix, val);
+                    neomagic_overlay_update(dev);
+                    break;
+                default:
+                    break;
             }
         }
         return;
@@ -1909,8 +1979,8 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
         return;
     }
     if (addr == 0x3c9 && svga->dac_pos == 2 && svga->dac_addr < 16) {
-        neomagic_log("NM2093 %04x:%08x DAC%02x <- %02x %02x %02x\n",
-                     CS, cpu_state.pc, svga->dac_addr, svga->dac_r, svga->dac_g, val);
+        neomagic_log("%s %04x:%08x DAC%02x <- %02x %02x %02x\n",
+                     dev->log_prefix, CS, cpu_state.pc, svga->dac_addr, svga->dac_r, svga->dac_g, val);
     }
     svga_out(addr, val, svga);
     if (addr == 0x3cf && svga->gdcaddr == 6 && !(dev->pci_command & PCI_COMMAND_MEM))
@@ -1987,7 +2057,10 @@ neomagic_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
             value = 0x10;
             break;
         case 0x02:
-            value = 0x03;
+            value = dev->pci_device_id & 0xff;
+            break;
+        case 0x03:
+            value = (dev->pci_device_id >> 8) & 0xff;
             break;
         case 0x04:
             value = dev->pci_command;
@@ -1999,7 +2072,7 @@ neomagic_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
             value = 0x02;
             break;
         case 0x08:
-            value = 0x02;
+            value = dev->pci_revision;
             break;
         case 0x0b:
             value = 0x03;
@@ -2026,7 +2099,7 @@ neomagic_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
             value = 0;
             break;
     }
-    neomagic_log("NM2093 %04x:%08x PCI%02x -> %02x\n", CS, cpu_state.pc, addr, value);
+    neomagic_log("%s %04x:%08x PCI%02x -> %02x\n", dev->log_prefix, CS, cpu_state.pc, addr, value);
     return value;
 }
 
@@ -2034,23 +2107,34 @@ static void
 neomagic_pci_write(UNUSED(int func), int addr, UNUSED(int len), uint8_t val, void *priv)
 {
     neomagic_t *dev = priv;
-    neomagic_log("NM2093 %04x:%08x PCI%02x <- %02x\n", CS, cpu_state.pc, addr, val);
-    if (addr == 0x04) {
-        dev->pci_command = val & 0x03;
-        neomagic_io(dev);
-        neomagic_mapping(dev);
-    } else if (addr >= 0x10 && addr <= 0x13) {
-        int shift   = (addr - 0x10) * 8;
-        dev->fb_bar = (dev->fb_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
-        dev->fb_bar &= ~(NM2093_APERTURE_SIZE - 1);
-        neomagic_mapping(dev);
-    } else if (addr >= 0x30 && addr <= 0x33 && !dev->onboard) {
-        int shift    = (addr - 0x30) * 8;
-        dev->rom_bar = (dev->rom_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
-        dev->rom_bar &= 0xffff0001;
-        neomagic_mapping(dev);
-    } else if (addr == 0x3c) {
-        dev->int_line = val;
+    neomagic_log("%s %04x:%08x PCI%02x <- %02x\n", dev->log_prefix, CS, cpu_state.pc, addr, val);
+    switch (addr) {
+        case 0x04:
+            dev->pci_command = val & 0x03;
+            neomagic_io(dev);
+            neomagic_mapping(dev);
+            break;
+        case 0x10 ... 0x13:
+            {
+                int shift   = (addr - 0x10) * 8;
+                dev->fb_bar = (dev->fb_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
+                dev->fb_bar &= ~(dev->aperture_size - 1);
+                neomagic_mapping(dev);
+            }
+            break;
+        case 0x30 ... 0x33:
+            if (!dev->onboard) {
+                int shift    = (addr - 0x30) * 8;
+                dev->rom_bar = (dev->rom_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
+                dev->rom_bar &= 0xffff0001;
+                neomagic_mapping(dev);
+            }
+            break;
+        case 0x3c:
+            dev->int_line = val;
+            break;
+        default:
+            break;
     }
 }
 
@@ -2069,16 +2153,22 @@ neomagic_reset(void *priv)
     dev->panel_tsc = 0;
     memset(dev->gr, 0, sizeof(dev->gr));
     /* The ThinkPad 380D reads 02h from CR1B after a cold boot. */
-    if (dev->onboard)
-        svga->crtc[0x1b] = 0x02;
+    switch (dev->model) {
+        case NEOMAGIC_NM2093:
+            if (dev->onboard)
+                svga->crtc[0x1b] = 0x02;
+            break;
+        default:
+            break;
+    }
     dev->pci_command = 3;
     dev->int_line    = 0;
     dev->fb_bar      = 0;
     dev->rom_bar     = 0;
 
     /* Windows and X.Org reserve the last 2 KiB on NM2093. */
-    dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL]     = 0x47;
-    dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL + 1] = 0x0e;
+    dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL]     = dev->default_cursor_addr & 0xff;
+    dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL + 1] = dev->default_cursor_addr >> 8;
 
     svga->read_bank = svga->write_bank = 0;
     svga->overlay.ena                  = 0;
@@ -2090,36 +2180,105 @@ neomagic_reset(void *priv)
     svga_recalctimings(svga);
 }
 
+static int
+neomagic_init_model(neomagic_t *dev, const device_t *info)
+{
+    dev->device  = info;
+    dev->model   = info->local & NEOMAGIC_MODEL_MASK;
+    dev->onboard = !!(info->local & NEOMAGIC_ONBOARD);
+
+    switch (dev->model) {
+        case NEOMAGIC_NM2093:
+            dev->vram_size           = NM2093_VRAM_SIZE;
+            dev->vram_alloc          = 0x200000;
+            dev->address_mask        = NM2093_ADDRESS_MASK;
+            dev->aperture_size       = NM2093_APERTURE_SIZE;
+            dev->linear_size         = 0x200000;
+            dev->mmio_offset         = 0x200000;
+            dev->mmio_size           = 0x200000;
+            dev->pci_device_id       = 0x0003;
+            dev->pci_revision        = 0x02;
+            dev->chip_id             = 0x43;
+            dev->default_cursor_addr = 0x0e47;
+            dev->log_prefix          = "NM2093";
+            return 1;
+        case NEOMAGIC_NM2200:
+            pclog("NeoMagic: NM2200 model is not implemented yet\n");
+            return 0;
+        default:
+            pclog("NeoMagic: unknown model %u\n", dev->model);
+            return 0;
+    }
+}
+
+static int
+neomagic_init_rom(neomagic_t *dev, const device_t *info, const device_context_t *context)
+{
+    const char *bios     = device_get_config_bios("bios");
+    const char *rom_path = NULL;
+
+    switch (dev->model) {
+        case NEOMAGIC_NM2093:
+            if (!config_get_string(context->name, "bios", NULL) && !rom_present(NM2093_380D_ROM) && rom_present(NM2093_CFM31_ROM)) {
+                bios = "cfm31";
+                device_set_config_string("bios", bios);
+                neomagic_log("NeoMagic: selected Panasonic CF-M31 VBIOS (ThinkPad 380D VBIOS not present)\n");
+            }
+            break;
+        default:
+            break;
+    }
+
+    rom_path = device_get_bios_file(info, bios, 0);
+    if (!rom_path || rom_init(&dev->rom, rom_path, 0xc0000, 0x10000, 0xffff, 0, MEM_MAPPING_EXTERNAL) != 0) {
+        fatal("NeoMagic: unable to load the selected VBIOS: %s", rom_path ? rom_path : bios);
+        return 0;
+    }
+    return 1;
+}
+
+static void
+neomagic_init_panel(neomagic_t *dev, const device_context_t *context)
+{
+    /* With no external monitor attached nothing answers on the DDC bus. */
+    if (device_get_config_int("ddc_monitor"))
+        dev->ddc = ddc_init(i2c_gpio_get_bus(dev->i2c));
+    dev->monitor       = device_get_config_int("ddc_monitor");
+    dev->panel_id      = device_get_config_int("panel") & 0x07;
+    dev->panel_scaling = device_get_config_int("panel_scaling");
+    if (device_get_config_int("panel_dstn"))
+        dev->dstn = neomagic_dstn_create(dev->panel_id);
+    if (dev->dstn) {
+        dev->instance         = context->instance;
+        dev->applied_controls = neomagic_controls(50, 50);
+        atomic_init(&dev->panel_controls, neomagic_controls(device_get_config_int("dstn_brightness"),
+                                                            device_get_config_int("dstn_contrast")));
+    }
+}
+
 static void *
 neomagic_init(const device_t *info)
 {
     device_context_t context = { 0 };
-    const char      *bios;
-    const char      *rom_path;
-    neomagic_t      *dev = calloc(1, sizeof(*dev));
+    neomagic_t      *dev     = calloc(1, sizeof(*dev));
     if (!dev)
         return NULL;
-    dev->onboard = !!info->local;
+    if (!neomagic_init_model(dev, info)) {
+        free(dev);
+        return NULL;
+    }
 
     device_set_context(&context, info, device_get_instance());
-    bios = device_get_config_bios("bios");
-    if (!config_get_string(context.name, "bios", NULL) && !rom_present(NM2093_380D_ROM) && rom_present(NM2093_CFM31_ROM)) {
-        bios = "cfm31";
-        device_set_config_string("bios", bios);
-        neomagic_log("NeoMagic: selected Panasonic CF-M31 VBIOS (ThinkPad 380D VBIOS not present)\n");
-    }
-    rom_path = device_get_bios_file(info, bios, 0);
-    if (!rom_path || rom_init(&dev->rom, rom_path, 0xc0000, 0x10000, 0xffff, 0, MEM_MAPPING_EXTERNAL) != 0) {
-        fatal("NeoMagic: unable to load the selected VBIOS: %s", rom_path ? rom_path : bios);
+    if (!neomagic_init_rom(dev, info, &context)) {
         free(dev);
         return NULL;
     }
 
     video_inform_card(&dev->svga.timing, &neomagic_timing, VIDEO_FLAG_TYPE_SPECIAL, video_monitor_pending);
-    svga_init(info, &dev->svga, dev, 0x200000, neomagic_recalctimings,
+    svga_init(info, &dev->svga, dev, (int) dev->vram_alloc, neomagic_recalctimings,
               neomagic_inb_timed, neomagic_outb_timed, neomagic_cursor_draw, neomagic_overlay_draw);
-    dev->svga.vram_max           = NM2093_VRAM_SIZE;
-    dev->svga.decode_mask        = 0x1fffff;
+    dev->svga.vram_max           = dev->vram_size;
+    dev->svga.decode_mask        = dev->vram_alloc - 1;
     dev->svga.panel_blit         = neomagic_panel_blit;
     dev->svga.adv_flags |= FLAG_CHAIN2_LATCH | FLAG_NM_WIDE_READ;
     dev->svga.packed_chain4      = 1;
@@ -2135,21 +2294,8 @@ neomagic_init(const device_t *info)
     timer_add(&dev->gr_a1_timer, neomagic_gr_a1_tick, dev, 0);
     timer_add(&dev->blt_timer, NULL, dev, 0);
     timer_set_delay_u64(&dev->gr_a1_timer, (TIMER_USEC * 15625) / 1024);
-    dev->i2c      = i2c_gpio_init("ddc_neomagic");
-    /* With no external monitor attached nothing answers on the DDC bus. */
-    if (device_get_config_int("ddc_monitor"))
-        dev->ddc = ddc_init(i2c_gpio_get_bus(dev->i2c));
-    dev->monitor       = device_get_config_int("ddc_monitor");
-    dev->panel_id      = device_get_config_int("panel") & 0x07;
-    dev->panel_scaling = device_get_config_int("panel_scaling");
-    if (device_get_config_int("panel_dstn"))
-        dev->dstn = neomagic_dstn_create(dev->panel_id);
-    if (dev->dstn) {
-        dev->instance = context.instance;
-        dev->applied_controls = neomagic_controls(50, 50);
-        atomic_init(&dev->panel_controls, neomagic_controls(device_get_config_int("dstn_brightness"),
-                                                          device_get_config_int("dstn_contrast")));
-    }
+    dev->i2c = i2c_gpio_init("ddc_neomagic");
+    neomagic_init_panel(dev, &context);
     pci_add_card(PCI_ADD_NORMAL, neomagic_pci_read, neomagic_pci_write, dev, &dev->pci_slot);
     cpu_bus_timestamp_users++;
     neomagic_reset(dev);
@@ -2295,6 +2441,7 @@ const device_t neomagic_nm2093_device = {
     .name          = "NeoMagic MagicGraph 128ZV",
     .internal_name = "neomagic_nm2093",
     .flags         = DEVICE_PCI,
+    .local         = NEOMAGIC_NM2093,
     .init          = neomagic_init,
     .close         = neomagic_close,
     .reset         = neomagic_reset,
@@ -2314,7 +2461,7 @@ const device_t neomagic_nm2093_onboard_device = {
     .name          = "NeoMagic MagicGraph 128ZV (On-Board)",
     .internal_name = "neomagic_nm2093_onboard",
     .flags         = DEVICE_PCI,
-    .local         = 1,
+    .local         = NEOMAGIC_NM2093 | NEOMAGIC_ONBOARD,
     .init          = neomagic_init,
     .close         = neomagic_close,
     .reset         = neomagic_reset,
