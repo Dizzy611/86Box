@@ -347,6 +347,7 @@ typedef struct _machine_memory_ {
     uint32_t min;
     uint32_t max;
     int      step;
+    const uint32_t *sizes; /* Optional ascending KiB totals, terminated by zero. */
 } machine_memory_t;
 
 typedef struct _machine_ {
@@ -1774,6 +1775,9 @@ extern const device_t  ms6318_device;
 #endif
 extern int             machine_at_ms6318_init(const machine_t *);
 extern int             machine_at_m790mr_init(const machine_t *);
+
+/* m_at_thinkpad380z.c */
+extern int             machine_at_tp380z_init(const machine_t *);
 
 /* m_at_misc.c */
 extern int             machine_at_vpc2007_init(const machine_t *);

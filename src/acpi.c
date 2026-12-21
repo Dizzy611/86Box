@@ -3274,6 +3274,10 @@ acpi_reset(void *priv)
        - Bit 3: 80-conductor cable on unknown IDE channel (active low)
        - Bit 1: 80-conductor cable on unknown IDE channel (active low) */
     dev->regs.gpireg[0] = (machines[machine].init == machine_at_m773_init) ? 0xf5 : 0xff;
+    /* ThinkPad 380Z IGET30WW E000:186C,2115,212E. GPI4 low selects
+       one onboard rank and GPI3 low selects 32 MiB per rank. */
+    if (machines[machine].init == machine_at_tp380z_init)
+        dev->regs.gpireg[0] &= ~0x18;
     /* Dell OptiPlex E1 and GX1:
        - Bit 6: Chassis intrusion switch - must be cleared as otherwise POST complains that the chassis was opened
        - Bit 3: ??? - must be cleared as otherwise POST complains about regulator failure */    

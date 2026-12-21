@@ -278,6 +278,8 @@ uint32_t
 SettingsMachine::selectedRamKiB() const
 {
     const int machineId = currentMachineId();
+    if (ui->comboBoxRAM->count())
+        return ui->comboBoxRAM->currentData().toUInt();
     const int granularity = machine_get_ram_granularity(machineId);
     const int minimum = machine_get_min_ram(machineId);
     const int maximum = machine_get_max_ram(machineId);
@@ -419,7 +421,8 @@ SettingsMachine::on_comboBoxMachine_currentIndexChanged(int index)
 
         updateCpuChoices(machineId);
 
-        const int pendingRam = ramUnitKiB ? ui->spinBoxRAM->value() * ramUnitKiB : mem_size;
+        const int pendingRam = ui->comboBoxRAM->count() ? ui->comboBoxRAM->currentData().toInt()
+                               : ramUnitKiB ? ui->spinBoxRAM->value() * ramUnitKiB : mem_size;
         int divisor;
         if (machine_get_ram_granularity(machineId) < 1024) {
             divisor = 1;
@@ -432,6 +435,17 @@ SettingsMachine::on_comboBoxMachine_currentIndexChanged(int index)
         ui->spinBoxRAM->setMaximum(machine_get_max_ram(machineId) / divisor);
         ui->spinBoxRAM->setSingleStep(machine_get_ram_granularity(machineId) / divisor);
         ui->spinBoxRAM->setValue(pendingRam / divisor);
+        const auto *sizes = machines[machineId].ram.sizes;
+        ui->spinBoxRAM->setVisible(!sizes);
+        ui->comboBoxRAM->setVisible(sizes != nullptr);
+        ui->comboBoxRAM->clear();
+        if (sizes) {
+            for (; *sizes; sizes++) {
+                ui->comboBoxRAM->addItem(QString::number(*sizes / divisor) + ui->spinBoxRAM->suffix(), *sizes);
+                if (static_cast<int>(*sizes) <= pendingRam)
+                    ui->comboBoxRAM->setCurrentIndex(ui->comboBoxRAM->count() - 1);
+            }
+        }
         ramUnitKiB = divisor;
         ui->spinBoxRAM->setEnabled(machine_get_min_ram(machineId) != machine_get_max_ram(machineId));
 

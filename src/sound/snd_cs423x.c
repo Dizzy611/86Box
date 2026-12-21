@@ -1476,6 +1476,20 @@ const device_t cs4237b_device = {
     .config        = NULL
 };
 
+const device_t cs4237b_onboard_device = {
+    .name          = "Crystal CS4237B (On-Board)",
+    .internal_name = "cs4237b_onboard",
+    .flags         = DEVICE_ISA16 | DEVICE_AUDIO_IN,
+    .local         = CRYSTAL_CS4237B | CRYSTAL_NOEEPROM,
+    .init          = cs423x_init,
+    .close         = cs423x_close,
+    .reset         = cs423x_reset,
+    .available     = NULL,
+    .speed_changed = cs423x_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
 const device_t cs4238b_device = {
     .name          = "Crystal CS4238B",
     .internal_name = "cs4238b",

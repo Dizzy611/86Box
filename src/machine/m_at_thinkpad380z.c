@@ -1,0 +1,626 @@
+/*
+ * 86Box    A hypervisor and IBM PC system emulator that specializes in
+ *          running old operating systems and software designed for IBM
+ *          PC systems and compatibles from 1981 through fairly recent
+ *          system designs based on the PCI bus.
+ *
+ *          This file is part of the 86Box distribution.
+ *
+ *          Implementation of the IBM ThinkPad 380Z (2635).
+ *
+ *          Board bring-up: Intel 440BX (no AGP, 8086:7192),
+ *          Intel PIIX4E (00:06.0..3), onboard NeoMagic NM2200 (00:03.0),
+ *          minimum internal CardBus bridge placeholder (00:02.0..1, PCI1131
+ *          until PCI1250A is implemented in C2), NS PC87338 Super I/O
+ *          at 02Eh (the BIOS programs that register set; the exact part
+ *          is unread), onboard
+ *          Crystal CS4237B (no EEPROM), and the IBM ASIC at 15E8h-15EFh
+ *          paging the unmodified 512 KiB IGET30WW flash through 128 KiB
+ *          windows at 0E0000h and FFFE0000h.
+ *
+ *          The EC at 62h/66h handles RAM access and SMBus byte data
+ *          for expansion memory and the board EEPROM, and pulses SCI
+ *          (PIIX4E GPI1#) after each byte it consumes. Unmodelled ASIC
+ *          ports 15E8h-15EBh return FFh. The SCIO reset inputs are unread:
+ *          register 04h starts at a provisional 08h.
+ *
+ * Authors: Dizzy O'Malley-Morrison <dizzy@domad.science>
+ *
+ *          Copyright 2026 Dizzy O'Malley-Morrison.
+ */
+#include <errno.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+#define HAVE_STDARG_H
+#include <86box/86box.h>
+#include <86box/mem.h>
+#include <86box/io.h>
+#include <86box/rom.h>
+#include <86box/device.h>
+#include <86box/chipset.h>
+#include <86box/flash.h>
+#include <86box/spd.h>
+#include <86box/timer.h>
+#include <86box/nvr.h>
+#include <86box/acpi.h>
+#include <86box/sio.h>
+#include <86box/video.h>
+#include <86box/sound.h>
+#include <86box/pcmcia.h>
+#include <86box/keyboard.h>
+#include <86box/mouse.h>
+#include <86box/pci.h>
+#include <86box/plat_unused.h>
+#include "cpu.h"
+#include <86box/machine.h>
+
+#ifdef ENABLE_TP380Z_LOG
+int tp380z_do_log = ENABLE_TP380Z_LOG;
+
+static void
+tp380z_log(const char *fmt, ...)
+{
+    va_list ap;
+
+    if (tp380z_do_log) {
+        va_start(ap, fmt);
+        pclog_ex(fmt, ap);
+        va_end(ap);
+    }
+}
+#else
+#    define tp380z_log(fmt, ...)
+#endif
+
+#define TP380Z_ASIC_BASE 0x15e8
+#define TP380Z_ASIC_LEN  8
+#define TP380Z_I2CB_ACI  0x7f
+
+#define EC_DATA          0x62
+#define EC_SC            0x66
+#define EC_OBF           0x01
+#define EC_IBF           0x02
+#define EC_CMD           0x08
+
+enum {
+    EC_IDLE,
+    EC_READ_ADDR,
+    EC_WRITE_ADDR,
+    EC_WRITE_DATA
+};
+
+typedef struct tp380z_ec_t {
+    pc_timer_t timer;
+    pc_timer_t smbus_timer;
+    spd_t      onboard;
+    spd_t      socket;
+    uint8_t    status;
+    uint8_t    input;
+    uint8_t    output;
+    uint8_t    state;
+    uint8_t    addr;
+    uint8_t    inhibit;
+    uint8_t    regs[256];
+    uint8_t    eeprom[256];
+    int        dirty;
+    char       path[1024];
+} tp380z_ec_t;
+
+/* The onboard descriptor at IGET30WW E000:2E5A is read from ROM. The
+   expansion EEPROM is behind the EC, invisible on the PIIX4 SMBus.
+   Supply the same ranks to spd_write_drbs without registering EEPROMs. */
+static void
+tp380z_memory_init(tp380z_ec_t *ec)
+{
+    spd_t     *slot = &ec->socket;
+    spd_edo_t *edo  = &slot->edo_data;
+
+    memset(slot, 0, sizeof(*slot));
+    ec->onboard.size = ec->onboard.row1 = 32;
+    memset(spd_modules, 0, sizeof(spd_modules));
+    spd_modules[0] = &ec->onboard;
+    spd_present    = 1;
+
+    /* Provisional 3.3V 60 ns 64-bit EDO geometry. No module dump yet. */
+    switch (mem_size) {
+        case 48 * 1024:
+        case 64 * 1024:
+        case 96 * 1024:
+        case 160 * 1024:
+            break;
+        default:
+            return;
+    }
+
+    slot->slot          = 1;
+    slot->size          = (mem_size >> 10) - 32;
+    slot->row1          = slot->size > 32 ? slot->size / 2 : slot->size;
+    slot->row2          = slot->size - slot->row1;
+    edo->bytes_used     = 128;
+    edo->spd_size       = 8;
+    edo->mem_type       = SPD_TYPE_EDO;
+    edo->row_bits       = slot->row1 == 64 ? 13 : 12;
+    edo->col_bits       = slot->row1 == 16 ? 9 : 10;
+    edo->banks          = slot->row2 ? 2 : 1;
+    edo->data_width_lsb = 64;
+    edo->signal_level   = SPD_SIGNAL_LVTTL;
+    edo->trac           = 60;
+    edo->tcac           = 15;
+    edo->dram_width     = 8;
+    for (int i = 0; i < 63; i++)
+        edo->checksum += slot->data[i];
+    spd_modules[1] = slot;
+}
+
+/* IGHT05WW 8C4E..8CC9. Each set bit of EC[49h] masks a range of
+   the board EEPROM. Reads in a masked range return zero, writes are
+   discarded. Read and write ranges differ for four of the bits. */
+static int
+tp380z_eeprom_masked(uint8_t mask, uint8_t offset, int read)
+{
+    static const struct {
+        uint8_t base;
+        uint8_t length;
+        int     write_only;
+    } ranges[] = {
+        { 0x10, 16, 1 },
+        { 0x30, 8,  0 },
+        { 0x38, 8,  0 },
+        { 0x40, 8,  0 },
+        { 0x48, 8,  1 },
+        { 0x0e, 2,  0 },
+        { 0x20, 16, 1 },
+        { 0x50, 2,  1 }
+    };
+
+    for (unsigned i = 0; i < sizeof(ranges) / sizeof(ranges[0]); i++) {
+        if (!(mask & (1 << i)) || (read && ranges[i].write_only))
+            continue;
+        if (offset >= ranges[i].base && offset - ranges[i].base < ranges[i].length)
+            return 1;
+    }
+
+    return 0;
+}
+
+/* F000:745D/747E use byte data cycles on EC channel 0, address 57h.
+   Keep the byte-addressable window separate from both flash and CMOS.
+   The factory contents and any higher address bits are unknown.
+
+   An erased part cannot pass POST. A new image is zeroed, which leaves no
+   password set, with 50h bits 1:0 set so that POST computes the CRC at 0Eh
+   itself and clears them (IGET30WW E000:26A0). This is a stand-in until a
+   real part has been read. */
+static void
+tp380z_eeprom_init(tp380z_ec_t *ec)
+{
+    FILE *fp;
+
+    snprintf(ec->path, sizeof(ec->path), "%s.eeprom", machine_get_nvr_name_ex(machine));
+    memset(ec->eeprom, 0x00, sizeof(ec->eeprom));
+    ec->eeprom[0x50] = 0x03;
+    /* INT 15h D204h BL=3 only verifies this CRC (same polynomial and start
+       value), over 02h-0Dh and 52h-7Fh, stored low byte first. This is its
+       value for those bytes all zero. */
+    ec->eeprom[0x00] = 0x76;
+    ec->eeprom[0x01] = 0xe6;
+    fp = nvr_fopen(ec->path, "rb");
+    if (fp) {
+        if (fread(ec->eeprom, 1, sizeof(ec->eeprom), fp) != sizeof(ec->eeprom) || fgetc(fp) != EOF || ferror(fp)) {
+            warning("TP380Z: invalid EEPROM image %s, leaving device disconnected\n", ec->path);
+            ec->path[0] = 0;
+        }
+        fclose(fp);
+    } else if (errno != ENOENT) {
+        warning("TP380Z: cannot open EEPROM %s\n", ec->path);
+        ec->path[0] = 0;
+    }
+}
+
+static void
+tp380z_eeprom_save(tp380z_ec_t *ec)
+{
+    if (ec->dirty) {
+        FILE *fp = nvr_fopen(ec->path, "wb");
+        int   ok = 0;
+
+        if (fp) {
+            ok = fwrite(ec->eeprom, 1, sizeof(ec->eeprom), fp) == sizeof(ec->eeprom);
+            if (fclose(fp))
+                ok = 0;
+        }
+        if (!ok)
+            warning("TP380Z: failed to save EEPROM %s\n", ec->path);
+    }
+}
+
+/* IGHT05WW 8334..850C, 85A0. The EC SMBus is separate from the
+   PIIX4 host. The status high bit means complete even on an error. */
+static void
+tp380z_ec_transfer(void *priv)
+{
+    tp380z_ec_t  *ec       = priv;
+    uint8_t      *regs     = ec->regs;
+    const uint8_t protocol = regs[0x50];
+    const uint8_t channel  = (regs[0x3a] >> 4) & 3;
+    uint8_t       target   = regs[0x52];
+    uint8_t       error    = 0;
+
+    if (regs[0x01] & 0x20)
+        target = (target >> 1) | (target << 7);
+
+    if (protocol < 2 || protocol > 10) {
+        error = 0x19;
+    } else if (!channel && target == 0x57 && ec->path[0]) {
+        const uint8_t offset = regs[0x53];
+        const int     read   = protocol & 1;
+
+        if ((protocol >> 1) != 3)
+            error = 0x12;
+        else if (tp380z_eeprom_masked(regs[0x49], offset, read))
+            regs[0x54] = 0;
+        else if (read)
+            regs[0x54] = ec->eeprom[offset];
+        else if (ec->eeprom[offset] != regs[0x54]) {
+            ec->eeprom[offset] = regs[0x54];
+            ec->dirty          = 1;
+        }
+    } else if ((channel != 2) || (target != SPD_BASE_ADDR) || !ec->socket.size) {
+        error = 0x10;
+    } else if (((protocol >> 1) != 3) || !(protocol & 1)) {
+        /* Only byte data reads are modelled. Never modify the EEPROM. */
+        error = 0x07;
+    } else {
+        regs[0x54] = ec->socket.data[regs[0x53]];
+    }
+
+    regs[0x51] = 0x80 | error;
+    regs[0x50] = 0;
+    tp380z_log("TP380Z EC: SMBus channel %u target %02X protocol %02X status %02X\n",
+               channel, target, protocol, regs[0x51]);
+}
+
+/* IGHT05WW 88DA and 8922 access RAM at FA7C + offset. Writes below
+   E0h also schedule register-specific work via the table at 7F9E. */
+static void
+tp380z_ec_register(tp380z_ec_t *ec, int write)
+{
+    const uint8_t addr = ec->addr;
+
+    if (!write) {
+        if (addr == 0x0a || addr == 0x4e) {
+            tp380z_log("TP380Z EC: unmodelled special read %02X\n", addr);
+            return;
+        }
+        ec->output = ec->regs[addr];
+        ec->status |= EC_OBF;
+        tp380z_log("TP380Z EC: RAM %02X -> %02X\n", addr, ec->output);
+        return;
+    }
+
+    if (addr >= 0xe0 || (ec->regs[0x50] && (addr >= 0x50 && addr <= 0x54))) {
+        tp380z_log("TP380Z EC: blocked write %02X <- %02X\n", addr, ec->input);
+        return;
+    }
+
+    if (addr == 0x49) {
+        /* 856A merges the new mask with the previous one. */
+        ec->regs[addr] |= ec->input;
+    } else {
+        ec->regs[addr] = ec->input;
+        if (addr == 0x50) {
+            ec->regs[0x51] = 0;
+            timer_set_delay_u64(&ec->smbus_timer, 100 * TIMER_USEC);
+        } else if (addr < 0x50 && addr != 0x01 && addr != 0x3a) {
+            tp380z_log("TP380Z EC: unmodelled RAM side effects %02X <- %02X\n", addr, ec->input);
+        }
+    }
+}
+
+/* IGHT05WW 880A pulses the EC's SCI output, which IGET30WW's DSDT puts
+   on GPE 9: the PIIX4E's GPI1# and GPI_STS. */
+static void
+tp380z_ec_sci(const tp380z_ec_t *ec)
+{
+    if (!ec->inhibit)
+        acpi_gpe_event(ACPI_GPE_GPI);
+}
+
+/* The host interface interrupt at 8760 pulses SCI after consuming a byte
+   whose handler leaves carry clear. Unmodelled commands do not pulse. */
+static void
+tp380z_ec_consume(void *priv)
+{
+    tp380z_ec_t *ec    = priv;
+    int          pulse = 1;
+
+    ec->status &= ~EC_IBF;
+    if (ec->status & EC_CMD) {
+        ec->state = EC_IDLE;
+        switch (ec->input) {
+            case 0x80:
+                ec->state = EC_READ_ADDR;
+                break;
+            case 0x81:
+                ec->state = EC_WRITE_ADDR;
+                break;
+            case 0xd2:
+                /* IGHT05WW 89AC. */
+                ec->inhibit = 1;
+                break;
+            case 0xd3:
+                /* IGHT05WW 89BA returns the old inhibit bit in carry, so
+                   the releasing command itself does not pulse. */
+                pulse       = !ec->inhibit;
+                ec->inhibit = 0;
+                break;
+            default:
+                pulse = 0;
+                tp380z_log("TP380Z EC: unknown command %02X\n", ec->input);
+                break;
+        }
+    } else if (ec->state == EC_WRITE_ADDR) {
+        ec->addr  = ec->input;
+        ec->state = EC_WRITE_DATA;
+    } else {
+        if (ec->state == EC_READ_ADDR) {
+            ec->addr = ec->input;
+            tp380z_ec_register(ec, 0);
+        } else if (ec->state == EC_WRITE_DATA)
+            tp380z_ec_register(ec, 1);
+        else {
+            pulse = 0;
+            tp380z_log("TP380Z EC: unexpected data %02X\n", ec->input);
+        }
+        ec->state = EC_IDLE;
+    }
+
+    if (pulse)
+        tp380z_ec_sci(ec);
+}
+
+static uint8_t
+tp380z_ec_read(uint16_t port, void *priv)
+{
+    tp380z_ec_t *ec = priv;
+
+    if (port == EC_SC)
+        return ec->status;
+    if (!(ec->status & EC_OBF))
+        return 0xff;
+    ec->status &= ~EC_OBF;
+    return ec->output;
+}
+
+static void
+tp380z_ec_write(uint16_t port, uint8_t val, void *priv)
+{
+    tp380z_ec_t *ec = priv;
+
+    if (ec->status & (EC_IBF | EC_OBF)) {
+        tp380z_log("TP380Z EC: busy write %04X <- %02X\n", port, val);
+        return;
+    }
+    ec->status = EC_IBF | ((port == EC_SC) ? EC_CMD : 0);
+    ec->input  = val;
+    timer_set_delay_u64(&ec->timer, 10 * TIMER_USEC); /* Unmeasured service interval. */
+}
+
+typedef struct tp380z_asic_t {
+    tp380z_ec_t ec;
+    void    *flash;
+    uint8_t  i2cb_index;
+    uint8_t  aci;
+    uint8_t  index;
+    uint8_t  regs[256];
+} tp380z_asic_t;
+
+static void
+tp380z_asic_set_page(tp380z_asic_t *dev)
+{
+    /* [B] R:E065-E07E: selector bits 1:0 choose FL1 base (3 - sel) * 20000h.
+       Selector 0 maps bank 1 (60000h-7FFFFh) at reset. */
+    const uint32_t page = 3u - (dev->regs[0] & 0x03u);
+
+    intel_flash_bios_set_page(dev->flash, page << 17);
+}
+
+static uint8_t
+tp380z_asic_read(uint16_t port, void *priv)
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) priv;
+    uint8_t        ret = 0xff;
+
+    switch (port - TP380Z_ASIC_BASE) {
+        /* IGET30WW AML I2CB defines IND0/DAT0 and ACI at index 7Fh.
+           POST E000:0C05 and _Q7F pulse ACI bit 0. Model the local
+           latch only. No external transaction or busy interval is known. */
+        case 4: /* 15ECh */
+            ret = dev->i2cb_index;
+            tp380z_log("TP380Z I2CB: index -> %02X\n", ret);
+            break;
+        case 5: /* 15EDh */
+            if (dev->i2cb_index == TP380Z_I2CB_ACI) {
+                ret = dev->aci;
+                tp380z_log("TP380Z I2CB: ACI -> %02X\n", ret);
+            } else {
+                tp380z_log("TP380Z I2CB: unmodelled read idx %02X -> FF\n", dev->i2cb_index);
+            }
+            break;
+        case 6: /* 15EEh: index */
+            ret = dev->index;
+            break;
+        case 7: /* 15EFh: data */
+            ret = dev->regs[dev->index];
+            tp380z_log("TP380Z ASIC: read idx %02X -> %02X\n", dev->index, ret);
+            break;
+        default:
+            tp380z_log("TP380Z ASIC: unmodelled read port %04X -> FF\n", port);
+            break;
+    }
+
+    return ret;
+}
+
+static void
+tp380z_asic_write(uint16_t port, uint8_t val, void *priv)
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) priv;
+
+    switch (port - TP380Z_ASIC_BASE) {
+        case 4: /* 15ECh */
+            dev->i2cb_index = val;
+            tp380z_log("TP380Z I2CB: index <- %02X\n", val);
+            break;
+        case 5: /* 15EDh */
+            if (dev->i2cb_index == TP380Z_I2CB_ACI) {
+                dev->aci = val;
+                tp380z_log("TP380Z I2CB: ACI <- %02X\n", val);
+            } else {
+                tp380z_log("TP380Z I2CB: unmodelled write idx %02X <- %02X\n", dev->i2cb_index, val);
+            }
+            break;
+        case 6: /* 15EEh: index */
+            dev->index = val;
+            break;
+        case 7: /* 15EFh: data */
+            tp380z_log("TP380Z ASIC: write idx %02X <- %02X (was %02X)\n",
+                       dev->index, val, dev->regs[dev->index]);
+            dev->regs[dev->index] = val;
+            if (dev->index == 0x00)
+                tp380z_asic_set_page(dev);
+            break;
+        default:
+            tp380z_log("TP380Z ASIC: unmodelled write port %04X <- %02X\n", port, val);
+            break;
+    }
+}
+
+static void
+tp380z_asic_reset(void *priv)
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) priv;
+
+    timer_disable(&dev->ec.timer);
+    timer_disable(&dev->ec.smbus_timer);
+    dev->ec.status  = 0;
+    dev->ec.state   = EC_IDLE;
+    dev->ec.inhibit = 0;
+    memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
+    /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
+       BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
+    dev->ec.regs[0x36] = 0x04;
+
+    dev->i2cb_index = 0;
+    dev->aci        = 0;
+    dev->index      = 0x00;
+    memset(dev->regs, 0x00, sizeof(dev->regs));
+    /* The BIOS reads these as strap inputs early in POST. With 00h it takes
+       its service utility path; 08h POSTs. The value on a real board has
+       not been read. */
+    dev->regs[0x04] = 0x08;
+    tp380z_asic_set_page(dev);
+}
+
+static void *
+tp380z_asic_init(UNUSED(const device_t *info))
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) calloc(1, sizeof(tp380z_asic_t));
+
+    if (dev == NULL)
+        return NULL;
+
+    dev->flash = device_add(&intel_flash_bxt_paged_device);
+    /* The stick is soldered to the AUX channel. POST resets it with E2h 7Fh
+       and reports 8611 without it. No disconnect control is known here. */
+    mouse_ps2_trackpoint_wire(1, 1);
+    timer_add(&dev->ec.smbus_timer, tp380z_ec_transfer, &dev->ec, 0);
+    timer_add(&dev->ec.timer, tp380z_ec_consume, &dev->ec, 0);
+    tp380z_memory_init(&dev->ec);
+    tp380z_eeprom_init(&dev->ec);
+    tp380z_asic_reset(dev);
+    io_sethandler(EC_DATA, 1, tp380z_ec_read, NULL, NULL, tp380z_ec_write, NULL, NULL, &dev->ec);
+    io_sethandler(EC_SC, 1, tp380z_ec_read, NULL, NULL, tp380z_ec_write, NULL, NULL, &dev->ec);
+    io_sethandler(TP380Z_ASIC_BASE, TP380Z_ASIC_LEN,
+                  tp380z_asic_read, NULL, NULL,
+                  tp380z_asic_write, NULL, NULL, dev);
+
+    return dev;
+}
+
+static void
+tp380z_asic_close(void *priv)
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) priv;
+
+    io_removehandler(TP380Z_ASIC_BASE, TP380Z_ASIC_LEN,
+                     tp380z_asic_read, NULL, NULL,
+                     tp380z_asic_write, NULL, NULL, dev);
+    io_removehandler(EC_DATA, 1, tp380z_ec_read, NULL, NULL, tp380z_ec_write, NULL, NULL, &dev->ec);
+    io_removehandler(EC_SC, 1, tp380z_ec_read, NULL, NULL, tp380z_ec_write, NULL, NULL, &dev->ec);
+    timer_disable(&dev->ec.timer);
+    timer_disable(&dev->ec.smbus_timer);
+    tp380z_eeprom_save(&dev->ec);
+    spd_present = 0;
+    mouse_ps2_trackpoint_wire(0, 1);
+    spd_modules[0] = spd_modules[1] = NULL;
+    free(dev);
+}
+
+static const device_t tp380z_asic_device = {
+    .name          = "IBM ThinkPad 380Z ASIC",
+    .internal_name = "tp380z_asic",
+    .flags         = 0,
+    .local         = 0,
+    .init          = tp380z_asic_init,
+    .close         = tp380z_asic_close,
+    .reset         = tp380z_asic_reset,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+int
+machine_at_tp380z_init(const machine_t *model)
+{
+    int ret;
+
+    /* Unmodified 512 KiB IGET30WW flash; file offset = flash offset [B]. */
+    ret = bios_load_linear("roms/machines/tp380z/iget30ww.bin",
+                           0x00080000, 524288, 0);
+
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+
+    /* [X]/[B] Bus 0 topology: 00.0 440BX no-AGP, 02.0/.1 CardBus (A/B),
+       03.0 NM2200 (A), 06.0..3 PIIX4E (A--D). */
+    pci_init(PCI_CONFIG_TYPE_1);
+    pci_register_slot(0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0, 0);
+    pci_register_slot(0x02, PCI_CARD_NORMAL,      1, 2, 0, 0);
+    pci_register_slot(0x03, PCI_CARD_VIDEO,       1, 0, 0, 0);
+    pci_register_slot(0x06, PCI_CARD_SOUTHBRIDGE, 1, 0, 0, 4);
+
+    if (gfxcard[0] == VID_INTERNAL)
+        device_add(machine_get_vid_device(machine));
+    if (sound_card_current[0] == SOUND_INTERNAL)
+        device_add(machine_get_snd_device(machine));
+    if (pcmcia_enabled && pcmcia_controller_is_internal(pcmcia_controller_type))
+        device_add(machine_get_pcmcia_device(machine));
+
+    machine_at_add_kbc(model);
+    device_add(&i440bx_no_agp_device);
+    device_add(&piix4e_device);
+    device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
+    device_add(&tp380z_asic_device);
+
+    tp380z_log("TP380Z: PCI slots registered (00=440BX, 02=CardBus placeholder, 03=NM2200, 06=PIIX4E)\n");
+
+    return ret;
+}

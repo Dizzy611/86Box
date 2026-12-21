@@ -3151,7 +3151,8 @@ neomagic_init(const device_t *info)
     timer_set_delay_u64(&dev->gr_a1_timer, (TIMER_USEC * 15625) / 1024);
     dev->i2c = i2c_gpio_init("ddc_neomagic");
     neomagic_init_panel(dev, &context);
-    pci_add_card(PCI_ADD_NORMAL, neomagic_pci_read, neomagic_pci_write, dev, &dev->pci_slot);
+    pci_add_card((dev->model == NEOMAGIC_NM2200 && dev->onboard) ? PCI_ADD_VIDEO : PCI_ADD_NORMAL,
+                 neomagic_pci_read, neomagic_pci_write, dev, &dev->pci_slot);
     cpu_bus_timestamp_users++;
     neomagic_reset(dev);
     return dev;

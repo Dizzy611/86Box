@@ -7390,6 +7390,48 @@ const cpu_family_t cpu_families[] = {
             { .name = "", 0 }
         }
     }, {
+        .package       = CPU_PKG_MMC1,
+        .manufacturer  = "Intel",
+        .name          = "Mobile Pentium II",
+        .internal_name = "pentium2_mobile",
+        .cpus          = (const CPU[]) {
+            { /* MMC-1 mmdB0, Intel 243887-007 */
+                .name               = "233",
+                .cpu_type           = CPU_PENTIUM2D,
+                .fpus               = fpus_internal,
+                .rspeed             = 233333333,
+                .multi              = 3.5,
+                .voltage            = 1600,
+                .edx_reset          = 0x652,
+                .cpuid_model        = 0x652,
+                .cyrix_id           = 0,
+                .cpu_flags          = CPU_SUPPORTS_DYNAREC | CPU_REQUIRES_DYNAREC,
+                .mem_read_cycles    = 21,
+                .mem_write_cycles   = 21,
+                .cache_read_cycles  = 11,
+                .cache_write_cycles = 11,
+                .atclk_div          = 28
+            },
+            { /* MMC-1 mmdB0, Intel 243887-007 */
+                .name               = "300",
+                .cpu_type           = CPU_PENTIUM2D,
+                .fpus               = fpus_internal,
+                .rspeed             = 300000000,
+                .multi              = 4.5,
+                .voltage            = 1600,
+                .edx_reset          = 0x652,
+                .cpuid_model        = 0x652,
+                .cyrix_id           = 0,
+                .cpu_flags          = CPU_SUPPORTS_DYNAREC | CPU_REQUIRES_DYNAREC,
+                .mem_read_cycles    = 25,
+                .mem_write_cycles   = 25,
+                .cache_read_cycles  = 12,
+                .cache_write_cycles = 12,
+                .atclk_div          = 36
+            },
+            { .name = "", 0 }
+        }
+    }, {
         .package       = CPU_PKG_SLOT1,
         .manufacturer  = "Intel",
         .name          = "Pentium II (Deschutes)",

@@ -860,6 +860,14 @@ load_machine(void)
     if (mem_size > machine_get_max_ram(machine))
         mem_size = machine_get_max_ram(machine);
 
+    /* Round down to a supported population, clamping at the smallest. */
+    const uint32_t *sizes = machines[machine].ram.sizes;
+    if (sizes) {
+        while (sizes[1] && sizes[1] <= mem_size)
+            sizes++;
+        mem_size = *sizes;
+    }
+
     /* PC-98 factory RAM includes 640 KiB conventional memory.  In particular
        the RA must not inherit the generic 64 KiB default from an empty INI. */
     if (IS_ARCH(machine, MACHINE_PC98) && mem_size < machine_get_min_ram(machine))
