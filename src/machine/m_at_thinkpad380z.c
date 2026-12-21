@@ -10,8 +10,7 @@
  *
  *          Board bring-up: Intel 440BX (no AGP, 8086:7192),
  *          Intel PIIX4E (00:06.0..3), onboard NeoMagic NM2200 (00:03.0),
- *          minimum internal CardBus bridge placeholder (00:02.0..1, PCI1131
- *          until PCI1250A is implemented in C2), NS PC87338 Super I/O
+ *          PCI1250A CardBus bridge (00:02.0..1), NS PC87338 Super I/O
  *          at 02Eh (the BIOS programs that register set; the exact part
  *          is unread), onboard
  *          Crystal CS4237B (no EEPROM), and the IBM ASIC at 15E8h-15EFh
@@ -620,7 +619,7 @@ machine_at_tp380z_init(const machine_t *model)
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
     device_add(&tp380z_asic_device);
 
-    tp380z_log("TP380Z: PCI slots registered (00=440BX, 02=CardBus placeholder, 03=NM2200, 06=PIIX4E)\n");
+    tp380z_log("TP380Z: PCI slots registered (00=440BX, 02=PCI1250A, 03=NM2200, 06=PIIX4E)\n");
 
     return ret;
 }

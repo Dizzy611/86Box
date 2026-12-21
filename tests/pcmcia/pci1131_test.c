@@ -385,6 +385,9 @@ test_config_space(void)
 
     CHECK((cfgl(0, 0x80) & 0xffff) == 0x1020, "system control resets with bit 5 set (%08X)", cfgl(0, 0x80));
     CHECK(cfg(0, 0x92) == 0x70, "device control 70h");
+    setcfgl(0, 0x88, 0xffffffff);
+    setcfgl(0, 0x40, 0x12345678);
+    CHECK(cfgl(0, 0x40) == 0 && cfgl(0, 0x88) == 0 && cfgl(0, 0xa0) == 0 && cfg(0, 0x14) == 0, "no 1250A registers on the 1131");
 }
 
 static void
@@ -966,6 +969,75 @@ test_interrupts(void)
     memwl(BAR1 + 0x00, 0x0f);
 }
 
+/* The 1250A variant: what differs from the 1131.  Values are the PCI1251B
+   manual's (SCPS043A) unless the model marks them otherwise. */
+static void
+test_pci1250a(void)
+{
+    void *dev;
+
+    n_cb = 0;   /* the harness holds one controller's two CardBus slots */
+    dev  = device_add(&pcic_pci1250a_device);
+
+    for (int f = 0; f < 2; f++) {
+        CHECK(cfgl(f, 0x00) == 0xac16104c, "1250A fn %d: 104Ch:AC16h (%08X)", f, cfgl(f, 0x00));
+        CHECK(cfgl(f, 0x08) == 0x06070002, "1250A fn %d: revision 02h", f);
+        CHECK(cfgl(f, 0x04) >> 16 == 0x0210, "1250A fn %d: capability list in status", f);
+        CHECK(cfg(f, 0x14) == 0xa0, "1250A fn %d: capability pointer", f);
+        CHECK(cfgl(f, 0xa0) == 0x7e210001, "1250A fn %d: power management capability", f);
+        CHECK(cfg(f, 0x3d) == f + 1, "1250A fn %d: interrupt pin", f);
+    }
+    CHECK(cfgl(0, 0x80) == 0x00449060, "1250A system control (%08X)", cfgl(0, 0x80));
+    CHECK(cfgl(0, 0x90) == 0x616600c0, "1250A 90h-93h (%08X)", cfgl(0, 0x90));
+    CHECK(cfgl(0, 0x88) == 0x80808080, "1250A GPIO control");
+
+    setcfgl(0, 0x40, 0x00921014);
+    CHECK(cfgl(0, 0x40) == 0, "1250A subsystem ID read-only at reset");
+    setcfg(0, 0x80, 0x40);   /* bit 5 clear */
+    setcfgl(0, 0x40, 0x00921014);
+    setcfg(0, 0x80, 0x60);
+    CHECK(cfgl(0, 0x40) == 0x00921014 && cfgl(1, 0x40) == 0, "1250A subsystem ID, per function");
+
+    setcfg(0, 0x04, 0x03);
+    setcfg(1, 0x04, 0x03);
+    setcfgl(0, 0x44, LEGACY);
+    CHECK(reg(0, 0x00) == 0x84 && reg(1, 0x00) == 0x84, "1250A ExCA ident resets to 84h");
+    setreg(0, 0x00, 0x83);
+    CHECK(reg(0, 0x00) == 0x84 && reg(1, 0x00) == 0x84, "1250A ident read-only with bit 5 set");
+    setcfg(0, 0x80, 0x40);
+    setreg(0, 0x00, 0x83);   /* the 380Z BIOS: socket A's index only */
+    setcfg(0, 0x80, 0x60);
+    CHECK(reg(0, 0x00) == 0x83 && reg(1, 0x00) == 0x83, "1250A ident shared by the sockets");
+
+    /* CardBus status change to INTx# with no enable in card control. */
+    setcfgl(0, 0x10, BAR0);
+    memset(pin_up, 0, sizeof(pin_up));
+    memwl(BAR0 + 0x04, 0x06);
+    memwl(BAR0 + 0x0c, 0x02);
+    CHECK(pin_up[0] && !pin_up[1], "1250A CSC to INTA#");
+    setcfg(0, 0x93, 0x41);
+    CHECK(!pin_up[0], "1250A diagnostic bit 5 clear keeps CSC off INTx#");
+    setcfg(0, 0x93, 0x61);
+    CHECK(pin_up[0], "1250A and back");
+    memwl(BAR0 + 0x00, 0x0f);
+    CHECK(!pin_up[0], "1250A cleared with the event");
+    memwl(BAR0 + 0x04, 0x00);
+
+    setcfg(1, 0x91, 0x40);
+    CHECK(cfg(1, 0x84) == 0x02 && cfg(1, 0x91) == 0x40 && !(cfg(0, 0x91) & 0x40), "1250A ZVENABLE aliases ZVEN1");
+    setcfg(0, 0xa4, 0x03);
+    setcfg(0, 0xa5, 0x81);
+    CHECK(cfgl(0, 0xa4) == 0x0103, "1250A power state and PME enable (%08X)", cfgl(0, 0xa4));
+
+    pcic_pci1250a_device.reset(dev);
+    CHECK(cfgl(0, 0x40) == 0 && cfgl(0, 0xa4) == 0 && cfg(0, 0x84) == 0, "1250A reset");
+    setcfg(0, 0x04, 0x03);
+    setcfgl(0, 0x44, LEGACY);
+    CHECK(reg(0, 0x00) == 0x84 && reg(1, 0x00) == 0x84, "1250A ident back to 84h");
+    pcic_pci1250a_device.close(dev);
+    CHECK(inb(LEGACY) == 0xff, "1250A closed");
+}
+
 int
 main(void)
 {
@@ -984,6 +1056,7 @@ main(void)
     pcic_pci1131_device.close(dev);
     CHECK(!pcmcia_controller_present(), "closed");
     CHECK(inb(LEGACY) == 0xff, "and its legacy ports gone");
+    test_pci1250a();
 
     printf("%d checks, %d failures\n", checks, failures);
     return failures != 0;

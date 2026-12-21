@@ -100,6 +100,24 @@
  * (bits 9:8: no effect), the card's own bus-master cycles (it reaches host
  * memory directly, without the bridge's Command bit 2 or inverse decoding).
  *
+ * PCI1250A variant (the ThinkPad 380Z's onboard bridge).  Its full data
+ * manual has not been found: TI's preview (XCPS014) has no register chapter.
+ * Registers follow the successor PCI1251B data manual (SCPS043A) and are
+ * inferences for the 1250A.  104Ch:AC16h revision 02h (as lspci reports on a
+ * 380Z); subsystem ID at 40h, writable while System control bit 5 is 0;
+ * multimedia control 84h, general status 85h, GPIO 88h-8Bh, IRQMUX 8Ch,
+ * device control 92h and diagnostic 93h; a power management capability at
+ * A0h.  Card control has no PCI interrupt enables, so INTx# needs none;
+ * card status changes reach it while diagnostic bit 5 is set.
+ *
+ *   ExCA 00h         [I] one value for both sockets: the 380Z BIOS writes 83h
+ *                    through socket A's index only, then requires 83h from
+ *                    both.
+ *
+ * Not modelled on either: the interrupt mode in 92h, IRQMUX routing, GPIO
+ * terminals, zoomed video, D1-D3, and the 1251B's rule that an I/O window
+ * opens when either of its registers is nonzero.
+ *
  * Authors:    Dizzy O'Malley-Morrison
  *
  *             Copyright 2026 Dizzy O'Malley-Morrison.
@@ -130,6 +148,24 @@
 #define PCI1131_REVISION 0x00
 
 #define PCI1131_IDENT    0x84
+
+#define PCI1250A_DEVICE   0xac16
+#define PCI1250A_REVISION 0x02
+#define STATUS_CAPLIST    0x0010
+#define PM_CAP_PTR        0xa0
+#define PM_CAP            0x7e210001 /* PM capability: ID 01h, no next, 7E21h */
+#define PMCSR_RW          0x0103
+#define SYS1250_RESET     0x00449060
+#define SYS1250_RW        0xef7fc07b
+#define DEVCTL1250_RESET  0x66
+#define DIAG1250_RESET    0x61
+#define DIAG1250_CSC_PCI  0x20
+#define RETRY1250_RESET   0xc0
+#define GPIO1250_RESET    0x80
+#define GPIO1250_RW       0xda
+#define MMEDIA_RW         0xc3
+#define CARD_ZVENABLE     0x40
+#define CARD1250_RW       0x86
 
 #define CMD_IO           0x0001
 #define CMD_MEM          0x0002
@@ -221,6 +257,8 @@ typedef struct pci1131_fn_t {
     int               cb_live;           /* powered and out of CRST#     */
     int               cb_badvcc;         /* BadVccReq                    */
     int               cint;              /* the card's CINT#             */
+    uint32_t          subsys;            /* 1250A: 40h                   */
+    uint32_t          pmcsr;             /* 1250A: A4h                   */
 } pci1131_fn_t;
 
 /* One memory or I/O window of a function, as claimed in the host. */
@@ -241,7 +279,11 @@ typedef struct pci1131_t {
     uint32_t      sys_ctl; /* 80h */
     uint8_t       retry;   /* 90h */
     uint8_t       dev_ctl; /* 92h */
-    uint8_t       buf_ctl; /* 93h */
+    uint8_t       buf_ctl; /* 93h: buffer control; 1250A diagnostic */
+    int           is_1250;
+    uint8_t       mmedia;  /* 1250A: 84h */
+    uint8_t       gpio[4]; /* 1250A: 88h-8Bh */
+    uint32_t      irqmux;  /* 1250A: 8Ch */
     uint32_t      dma[2];  /* 94h, 98h */
     uint8_t       pci_slot;
     uint16_t      isa_lines; /* ISA IRQs raised */
@@ -422,6 +464,9 @@ pci1131_irq_update(exca_t *exca)
     for (int s = 0; s < EXCA_SOCKETS; s++) {
         const pci1131_fn_t *f = &dev->fn[s];
         const int           pci_on = (f->card_ctl & CARD_PCI_ENABLE) != 0;
+        const int           func_pci = dev->is_1250 || (pci_on && (f->card_ctl & CARD_FUNC_PCI));
+        const int           csc_pci  = dev->is_1250 ? (dev->buf_ctl & DIAG1250_CSC_PCI) != 0
+                                                    : pci_on && (f->card_ctl & CARD_CSC_PCI);
         exca_irq_t          irq;
 
         exca_socket_irq(exca, s, &irq);
@@ -429,16 +474,16 @@ pci1131_irq_update(exca_t *exca)
         if (irq.card_on) {
             if (irq.card_level)
                 isa |= 1 << irq.card_level;
-            else if (pci_on && (f->card_ctl & CARD_FUNC_PCI))
+            else if (func_pci)
                 out[s] = 1;
         }
         if (irq.mgmt_on) {
             if (irq.mgmt_level)
                 isa |= 1 << irq.mgmt_level;
-            else if (pci_on && (f->card_ctl & CARD_CSC_PCI))
+            else if (csc_pci)
                 out[s] = 1;
         }
-        if ((f->event & f->mask) && pci_on && (f->card_ctl & CARD_CSC_PCI))
+        if ((f->event & f->mask) && csc_pci)
             out[s] = 1;
         /* A CardBus card's CINT# (Present State bit 6, always enabled): with bridge
            control bit 7 clear it goes to the socket's PCI INTx# if functional
@@ -449,7 +494,7 @@ pci1131_irq_update(exca_t *exca)
             if (f->bridge_ctl & BRIDGE_IREQ_ISA) {
                 if (irq.card_level)
                     isa |= 1 << irq.card_level;
-            } else if (pci_on && (f->card_ctl & CARD_FUNC_PCI))
+            } else if (func_pci)
                 out[s] = 1;
         }
     }
@@ -499,8 +544,12 @@ pci1131_reg_write(exca_t *exca, int s, int r, uint8_t val)
 {
     pci1131_t *dev = (pci1131_t *) exca->host;
 
-    if ((r == EXCA_IDENT) && (dev->sys_ctl & SYS_IDENT_RO))
-        return exca->reg[s][r];
+    if (r == EXCA_IDENT) {
+        if (dev->sys_ctl & SYS_IDENT_RO)
+            return exca->reg[s][r];
+        if (dev->is_1250)
+            exca->reg[s ^ 1][r] = val;
+    }
     if (r == EXCA_MISC1) {
         /* Card Detect and General Control: VS2/VS1 read only (open, so
            high), bit 5 the software card detect interrupt (the core acts
@@ -536,6 +585,20 @@ static const exca_chip_t pci1131_chip = {
     .chip_info    = 0,
     .status_set   = 0x00,
     .irq_levels   = 0xdeb8, /* 3, 4, 5, 7, 9-12, 14, 15 [I] */
+    .flags        = EXCA_IDENT_RW | EXCA_MEM_PAGE_REG | EXCA_NO_INFO | EXCA_SW_IRQ,
+    .ext_read     = pci1131_ext_read,
+    .ext_write    = pci1131_ext_write,
+    .reg_write    = pci1131_reg_write,
+    .card_changed = pci1131_card_changed,
+    .irq_update   = pci1131_irq_update,
+};
+
+static const exca_chip_t pci1250a_chip = {
+    .name         = "PCI1250A",
+    .ident        = PCI1131_IDENT,
+    .chip_info    = 0,
+    .status_set   = 0x00,
+    .irq_levels   = 0xdeb8,
     .flags        = EXCA_IDENT_RW | EXCA_MEM_PAGE_REG | EXCA_NO_INFO | EXCA_SW_IRQ,
     .ext_read     = pci1131_ext_read,
     .ext_write    = pci1131_ext_write,
@@ -969,13 +1032,13 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
 
     switch (addr & ~3) {
         case 0x00:
-            v = PCI1131_VENDOR | (PCI1131_DEVICE << 16);
+            v = PCI1131_VENDOR | ((uint32_t) (dev->is_1250 ? PCI1250A_DEVICE : PCI1131_DEVICE) << 16);
             break;
         case 0x04:
-            v = (f->command & CMD_RW) | ((uint32_t) f->status << 16);
+            v = (f->command & CMD_RW) | ((uint32_t) (f->status | (dev->is_1250 ? STATUS_CAPLIST : 0)) << 16);
             break;
         case 0x08:
-            v = PCI1131_REVISION | 0x06070000;
+            v = (dev->is_1250 ? PCI1250A_REVISION : PCI1131_REVISION) | 0x06070000;
             break;
         case 0x0c:
             v = f->cache_line | (f->latency << 8) | (0x82u << 16);
@@ -984,7 +1047,7 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
             v = f->bar;
             break;
         case 0x14:
-            v = (uint32_t) f->sec_status << 16;
+            v = ((uint32_t) f->sec_status << 16) | (dev->is_1250 ? PM_CAP_PTR : 0);
             break;
         case 0x18:
             v = f->bus[0] | (f->bus[1] << 8) | (f->bus[2] << 16) | ((uint32_t) f->bus[3] << 24);
@@ -1016,6 +1079,9 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
         case 0x3c:
             v = f->int_line | ((uint32_t) (func + 1) << 8) | ((uint32_t) f->bridge_ctl << 16);
             break;
+        case 0x40:
+            v = f->subsys;
+            break;
         case 0x44:
             v = dev->legacy | 1;
             break;
@@ -1024,12 +1090,31 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
             break;
         case 0x90:
             v = dev->retry | ((uint32_t) f->card_ctl << 8) | ((uint32_t) dev->dev_ctl << 16) | ((uint32_t) dev->buf_ctl << 24);
+            /* Card control bit 6 aliases this socket's ZVEN bit. */
+            if (dev->is_1250 && (dev->mmedia & (1 << func)))
+                v |= CARD_ZVENABLE << 8;
             break;
         case 0x94:
             v = dev->dma[0];
             break;
         case 0x98:
             v = dev->dma[1];
+            break;
+        /* The rest is zero on the PCI1131; the state is only set for a 1250A. */
+        case 0x84:
+            v = dev->mmedia;
+            break;
+        case 0x88:
+            v = dev->gpio[0] | (dev->gpio[1] << 8) | (dev->gpio[2] << 16) | ((uint32_t) dev->gpio[3] << 24);
+            break;
+        case 0x8c:
+            v = dev->irqmux;
+            break;
+        case 0xa0:
+            v = dev->is_1250 ? PM_CAP : 0;
+            break;
+        case 0xa4:
+            v = f->pmcsr;
             break;
         default:
             break;
@@ -1128,31 +1213,58 @@ pci1131_pci_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 pci1131_cb_update(dev, func);
             }
             break;
+        case 0x40:
+            if (dev->is_1250 && !(dev->sys_ctl & SYS_IDENT_RO))
+                f->subsys = MERGE(f->subsys, 0xffffffff);
+            break;
         case 0x44:
             dev->legacy = MERGE(dev->legacy, 0x0000fffc);
             pci1131_decode(dev);
             break;
         case 0x80:
-            dev->sys_ctl = MERGE(dev->sys_ctl, SYS_RW);
+            dev->sys_ctl = MERGE(dev->sys_ctl, dev->is_1250 ? SYS1250_RW : SYS_RW);
+            exca_irq_refresh(&dev->exca);
             break;
         case 0x90:
             if ((addr & 3) == 0)
                 dev->retry = (dev->retry & ~(val & 0x3f) & 0x3f) | (val & 0xc0);
             else if ((addr & 3) == 1) {
-                f->card_ctl = (f->card_ctl & CARD_IFG) | (val & 0xfe);
+                if (dev->is_1250) {
+                    f->card_ctl = (f->card_ctl & CARD_IFG) | (val & CARD1250_RW);
+                    dev->mmedia = (dev->mmedia & ~(1 << func)) | ((val & CARD_ZVENABLE) ? (1 << func) : 0);
+                } else
+                    f->card_ctl = (f->card_ctl & CARD_IFG) | (val & 0xfe);
                 if (val & CARD_IFG)
                     f->card_ctl &= ~CARD_IFG;
                 exca_irq_refresh(&dev->exca);
             } else if ((addr & 3) == 2)
-                dev->dev_ctl = (val & 0x6f) | 0x10;
-            else
+                dev->dev_ctl = (val & 0x6f) | (dev->is_1250 ? 0x00 : 0x10);
+            else {
                 dev->buf_ctl = val;
+                exca_irq_refresh(&dev->exca);
+            }
             break;
         case 0x94:
             dev->dma[0] = MERGE(dev->dma[0], 0xffffffff);
             break;
         case 0x98:
             dev->dma[1] = MERGE(dev->dma[1], 0xffffffff);
+            break;
+        case 0x84:
+            if (dev->is_1250 && !(addr & 3))
+                dev->mmedia = val & MMEDIA_RW;
+            break;
+        case 0x88:
+            if (dev->is_1250)
+                dev->gpio[addr & 3] = (dev->gpio[addr & 3] & ~GPIO1250_RW) | (val & GPIO1250_RW);
+            break;
+        case 0x8c:
+            if (dev->is_1250)
+                dev->irqmux = MERGE(dev->irqmux, 0xffffffff);
+            break;
+        case 0xa4:
+            if (dev->is_1250)
+                f->pmcsr = MERGE(f->pmcsr, PMCSR_RW);
             break;
         default:
             break;
@@ -1190,10 +1302,13 @@ pci1131_reset(void *priv)
         f->int_line   = 0xff;
     }
     dev->legacy  = 0;
-    dev->sys_ctl = SYS_RESET;
-    dev->retry   = 0;
-    dev->dev_ctl = DEVCTL_RESET;
-    dev->buf_ctl = 0;
+    dev->sys_ctl = dev->is_1250 ? SYS1250_RESET : SYS_RESET;
+    dev->retry   = dev->is_1250 ? RETRY1250_RESET : 0;
+    dev->dev_ctl = dev->is_1250 ? DEVCTL1250_RESET : DEVCTL_RESET;
+    dev->buf_ctl = dev->is_1250 ? DIAG1250_RESET : 0;
+    dev->mmedia  = 0;
+    dev->irqmux  = 0;
+    memset(dev->gpio, dev->is_1250 ? GPIO1250_RESET : 0, sizeof(dev->gpio));
     memset(dev->dma, 0, sizeof(dev->dma));
     pci1131_decode(dev);
     exca_reset(&dev->exca);
@@ -1202,10 +1317,11 @@ pci1131_reset(void *priv)
 }
 
 static void *
-pci1131_init(UNUSED(const device_t *info))
+pci1131_init(const device_t *info)
 {
     pci1131_t *dev = (pci1131_t *) calloc(1, sizeof(pci1131_t));
 
+    dev->is_1250 = !!info->local;
     for (int s = 0; s < 2; s++) {
         dev->fn[s].dev = dev;
         dev->fn[s].fn  = s;
@@ -1230,7 +1346,7 @@ pci1131_init(UNUSED(const device_t *info))
         dev->fn[s].cb_card   = cardbus_fitted[s];   /* seated at power-on */
         pci_register_bus_slot(dev->fn[s].bus_index, 0, PCI_CARD_CARDBUS, 0, 0, 0, 0);
     }
-    exca_init(&dev->exca, &pci1131_chip, dev);
+    exca_init(&dev->exca, dev->is_1250 ? &pci1250a_chip : &pci1131_chip, dev);
     pci1131_reset(dev);
     pci1131_inst = dev;
     pci_add_card(PCI_ADD_NORMAL, pci1131_pci_read, pci1131_pci_write, dev, &dev->pci_slot);
@@ -1273,6 +1389,20 @@ const device_t pcic_pci1131_device = {
     .internal_name = "pcic_pci1131",
     .flags         = DEVICE_PCI,
     .local         = 0,
+    .init          = pci1131_init,
+    .close         = pci1131_close,
+    .reset         = pci1131_reset,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t pcic_pci1250a_device = {
+    .name          = "Texas Instruments PCI1250A CardBus controller",
+    .internal_name = "pcic_pci1250a",
+    .flags         = DEVICE_PCI,
+    .local         = 1,
     .init          = pci1131_init,
     .close         = pci1131_close,
     .reset         = pci1131_reset,

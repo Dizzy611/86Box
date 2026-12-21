@@ -28727,7 +28727,7 @@ const machine_t machines[] = {
         .net_device               = NULL,
         .aliases                  = { "" }
     },
-    /* Minimum D1 integration: i440BX no-AGP, PIIX4E, NM2200, PCI1131 CardBus
+    /* Minimum D1 integration: i440BX no-AGP, PIIX4E, NM2200, PCI1250A CardBus
        placeholder (until C2 PCI1250A), PC873xx Super I/O placeholder (until C5),
        CS4237B (no EEPROM), and IBM ASIC 15E8h-15EFh flash paging. */
     {
@@ -28776,7 +28776,7 @@ const machine_t machines[] = {
         .vid_device               = &neomagic_nm2200_onboard_device,
         .snd_device               = &cs4237b_onboard_device,
         .net_device               = NULL,
-        .pcmcia_device            = &pcic_pci1131_device,
+        .pcmcia_device            = &pcic_pci1250a_device,
         .aliases                  = { "IBM 2635-380Z", "" }
     },
 
