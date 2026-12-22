@@ -497,6 +497,62 @@ acpi_gp_timer_timeout(void *priv, int n)
         acpi_raise_smi(dev, 1);
 }
 
+/* The PIIX4's Global Standby Timer (PIIX4E 7.2.12 and 7.2.13, pp. 148-149;
+   11.5.3, p. 269). With GSTBY_EN (GLBEN bit 8) set it counts GSTBY_CNT
+   (GLBCTL bits 15:9) ticks of the clock GSTBY_SELB and GSTBY_SELA (GLBCTL
+   bits 26 and 8) select: 32 s, 4 min, 4 ms or 4 s. At zero it sets GSTBY_STS
+   (GLBSTS bit 8), which is an SMI# or, in a suspend state, a resume event,
+   and starts again. SM_FREEZE (GLBCTL bit 24) holds it, except in a suspend
+   state. It loads when enabled and when the BIOS changes its count or clock.
+   Not modelled: the reload events (DEVACTB GRLD_EN_IRQ and GRLD_EN_KBC_MS,
+   DEVACTA GRLD_EN_DEV), and what a count of 0 does (here: one tick). */
+static double
+acpi_gstby_tick_us(const acpi_t *dev)
+{
+    switch (((dev->regs.glbctl >> 25) & 0x02) | ((dev->regs.glbctl >> 8) & 0x01)) {
+        case 0x00:
+            return 32000000.0;
+        case 0x01:
+            return 240000000.0;
+        case 0x02:
+            return 4000.0;
+        default:
+            return 4000000.0;
+    }
+}
+
+static void
+acpi_gstby_load(acpi_t *dev)
+{
+    dev->gstby_count = (dev->regs.glbctl >> 9) & 0x7f;
+    timer_on_auto(&dev->gstby_timer, acpi_gstby_tick_us(dev));
+}
+
+static void
+acpi_gstby_timer(void *priv)
+{
+    acpi_t *dev = (acpi_t *) priv;
+
+    if (!(dev->regs.glben & 0x0100))
+        return;
+
+    timer_on_auto(&dev->gstby_timer, acpi_gstby_tick_us(dev));
+    if ((dev->regs.glbctl & 0x01000000) && !dev->sleeping)
+        return;
+    if (dev->gstby_count > 1) {
+        dev->gstby_count--;
+        return;
+    }
+
+    dev->gstby_count = (dev->regs.glbctl >> 9) & 0x7f;
+    dev->regs.glbsts |= 0x0100;
+    acpi_log("ACPI: Global Standby Timer expired%s\n", dev->sleeping ? " (resume event)" : "");
+    if (dev->sleeping)
+        dev->wake_pending = 1;
+    else
+        acpi_raise_smi(dev, 1);
+}
+
 /* Processor clock control (ACPI 1.0 4.7.2.6, p. 4-54).  P_CNT is
    the processor control register (ACPI 1.0 4.7.3.5.1, p. 4-64): THT_EN
    (bit 4) modulates STPCLK# with the duty cycle in its CLK_VAL field. */
@@ -1511,6 +1567,7 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
     int      shift16;
     int      shift32;
     int      smi_old;
+    uint32_t old_glb;
 
     addr &= 0x3f;
 #ifdef ENABLE_ACPI_LOG
@@ -1567,7 +1624,12 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
         case 0x20:
         case 0x21:
             /* GLBEN - Global Enable Register (IO) */
+            old_glb         = dev->regs.glben;
             dev->regs.glben = ((dev->regs.glben & ~(0xff << shift16)) | (val << shift16)) & 0x8d1f;
+            if (!(dev->regs.glben & 0x0100))
+                timer_stop(&dev->gstby_timer);
+            else if (!(old_glb & 0x0100))
+                acpi_gstby_load(dev);
             break;
         case 0x28:
         case 0x29:
@@ -1575,7 +1637,10 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
         case 0x2b:
             /* GLBCTL - Global Control Register (IO) */
             /* BIOS_RLS (bit 1) always reads 0 (PIIX4 7.2.13, p. 145 / PDF 145). */
+            old_glb          = dev->regs.glbctl;
             dev->regs.glbctl = ((dev->regs.glbctl & ~(0xff << shift32)) | (val << shift32)) & 0x0701ff05;
+            if ((dev->regs.glben & 0x0100) && ((old_glb ^ dev->regs.glbctl) & 0x0400ff00))
+                acpi_gstby_load(dev);
             /* Check if there's anything still pending and re-assert SMI# if it is. */
             /* A pending legacy USB status needs its GLBEN bit 0 only on the
                SLC90E66; the PIIX4 model raises it without LEGACY_USB_EN, as
@@ -1585,6 +1650,7 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
             if (((dev->regs.glbctl & 0x00010001) == 0x00010001) &&
                 (((dev->regs.glbsts & 0x20) && dev->apm->do_smi) ||
                  ((dev->regs.glbsts & 0x01) && (dev->regs.glben & 0x02)) ||
+                 ((dev->regs.glbsts & 0x0100) && (dev->regs.glben & 0x0100)) ||
                  ((dev->regs.glbsts & 0x02) && (!dev->usb_sts_w1c || (dev->regs.glben & 0x01))) ||
                  acpi_legacy_pending(dev) || acpi_intel_trap_pending(dev)))
                 acpi_raise_smi(dev, 1);
@@ -3413,6 +3479,8 @@ acpi_reset(void *priv)
     acpi_timer_update(dev, true);
 
     timer_disable(&dev->gp_timer);
+    timer_disable(&dev->gstby_timer);
+    dev->gstby_count = 0;
 
     dev->gp_last_clock = 0ULL;
     dev->gp_count      = 0;
@@ -3502,6 +3570,7 @@ acpi_close(void *priv)
     }
 
     timer_stop(&dev->timer);
+    timer_stop(&dev->gstby_timer);
 
     cpu_stpclk       = 0;
     cpu_throttle_run = 0;
@@ -3611,6 +3680,7 @@ acpi_init(const device_t *info)
     timer_add(&dev->timer, acpi_timer_overflow, dev, 0);
     timer_add(&dev->resume_timer, acpi_timer_resume, dev, 0);
     timer_add(&dev->pwrbtn_timer, acpi_pwrbtn_timer, dev, 0);
+    timer_add(&dev->gstby_timer, acpi_gstby_timer, dev, 0);
 
     timer_on_auto(&dev->pwrbtn_timer, 16. * 1000.);
 

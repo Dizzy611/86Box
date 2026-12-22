@@ -191,6 +191,8 @@ typedef struct acpi_t {
     pc_timer_t  pwrbtn_timer;
     pc_timer_t  gp_timer;
     pc_timer_t  per_timer;
+    pc_timer_t  gstby_timer; /* PIIX4 Global Standby Timer, */
+    int         gstby_count; /* and the ticks left on it */
     nvr_t      *nvr;
 #ifdef APM_H
     apm_t      *apm;
