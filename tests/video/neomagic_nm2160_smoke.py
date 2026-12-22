@@ -124,6 +124,31 @@ def sweep_vbe(request, bios_video, read_gr, write_gr, capture, report, lfb):
             assert lo[0] > 0xe0 and lo[1] < 0x20 and hi[1] > 0xe0 and hi[0] < 0x20, (hex(mode), lo, hi)
             low = png_pixel(dest, 4, h - 1)
             assert low[0] > 0xe0, (hex(mode), "bottom row", low)
+    # Odd-size and planar modes: dump the CRTC/extended state and settle before judging the screen size.
+    def cr(i):
+        request(f"iow 0x3d4 1 {i}")
+        return request("ior 0x3d5 1")["values"][0]
+
+    report["b5_odd"] = {}
+    for mode in (0x0102, 0x0104, 0x0120, 0x0124, 0x0121, 0x0125):
+        res = bios_video(0x4f02, bx=mode | (0x4000 if mode >= 0x0120 else 0))
+        assert res[0] == 0x004f, (hex(mode), res)
+        write_gr(0x09, 0x26)
+        sizes = []
+        for _ in range(3):
+            request("step 500")
+            shot, _ = capture(f"b5odd-{mode:04x}")
+            sizes.append([shot["w"], shot["h"]])
+        crtc = [cr(i) for i in range(0x19)]
+        report["b5_odd"][f"{mode:04x}"] = {
+            "sizes": sizes,
+            "crtc": [f"{v:02x}" for v in crtc],
+            "gr_20_90_a0": [f"{read_gr(i):02x}" for i in (0x20, 0x90, 0xa0)],
+            "hdisp": (crtc[1] + 1) * 8,
+            "vdisp": (crtc[0x12] | ((crtc[7] & 2) << 7) | ((crtc[7] & 0x40) << 3)) + 1,
+            "cr09_dbl": crtc[9] >> 7,
+        }
+    sweep_b5_display(request, bios_video, read_gr, write_gr, capture, report, lfb)
     # Text return, mode 12h and panning/pitch in a linear 16 bpp mode.
     assert bios_video(0x0003)[0] is not None
     request("step 200")
@@ -132,6 +157,152 @@ def sweep_vbe(request, bios_video, read_gr, write_gr, capture, report, lfb):
     assert (shot["w"], shot["h"]) == (720, 400), shot
     res = bios_video(0x4f06, cx=0)
     report["b5"]["4f06_in_text"] = f"{res[0]:04x}"
+
+
+def sweep_b5_display(request, bios_video, read_gr, write_gr, capture, report, lfb):
+    """B5: 8 bpp and 16 bpp ramps, 4F07 panning, 4F05 banking across 1 MiB, LCD/CRT selection, DPMS."""
+    out = report["b5_display"] = {}
+
+    def fill(addr, data):
+        for x0 in range(0, len(data), 512):
+            request(f"memw {addr + x0:#x} {data[x0:x0 + 512].hex()}")
+
+    def near(px, want, tol=6):
+        return all(abs(a - b) <= tol for a, b in zip(px, want))
+
+    # 8 bpp ramp (mode 0103, 800x600): DAC entry n = (n/4, 63-n/4, n/2) in 6-bit units; index = x * 256 // 800.
+    assert bios_video(0x4f02, bx=0x4103)[0] == 0x004f
+    write_gr(0x09, 0x26)
+    request("iow 0x3c8 1 0")
+    dac = [((n >> 2) & 63, 63 - ((n >> 2) & 63), (n >> 1) & 63) for n in range(256)]
+    for c in dac:
+        for v in c:
+            request(f"iow 0x3c9 1 {v}")
+    row = bytes(x * 256 // 800 for x in range(800))
+    for y in (0, 300, 599):
+        fill(lfb + y * 800, row)
+    request("step 300")
+    shot, dest = capture("b5-ramp8")
+    assert (shot["w"], shot["h"]) == (800, 600), shot
+    bad = []
+    for x in (0, 100, 399, 400, 799):
+        want = tuple((v << 2) | (v >> 4) for v in dac[x * 256 // 800])
+        got = png_pixel(dest, x, 300)
+        if not near(got, want):
+            bad.append((x, got, want))
+    out["ramp8_mismatches"] = bad
+    assert not bad, bad
+
+    # 16 bpp ramp (mode 0114): red 5 bits across the width, green constant.
+    assert bios_video(0x4f02, bx=0x4114)[0] == 0x004f
+    write_gr(0x09, 0x26)
+    row = b"".join(struct.pack("<H", ((x * 32 // 800) << 11) | (0x20 << 5)) for x in range(800))
+    for y in (0, 300, 599):
+        fill(lfb + y * 1600, row)
+    request("step 300")
+    shot, dest = capture("b5-ramp16")
+    bad = []
+    for x in (0, 200, 400, 799):
+        r5 = x * 32 // 800
+        want = ((r5 << 3) | (r5 >> 2), (0x20 << 2) | (0x20 >> 4), 0)
+        got = png_pixel(dest, x, 300)
+        if not near(got, want, 8):
+            bad.append((x, got, want))
+    out["ramp16_mismatches"] = bad
+    assert not bad, bad
+
+    # 4F07 panning in mode 0114: rows 0 and 600 differ, columns before x=100 differ.
+    mag, red, grn = struct.pack("<H", 0xf81f), struct.pack("<H", 0xf800), struct.pack("<H", 0x07e0)
+    fill(lfb + 0, mag * 100 + red * 700)
+    fill(lfb + 600 * 1600, grn * 800)
+    request("step 200")
+    _, dest = capture("b5-pan0")
+    assert near(png_pixel(dest, 10, 0), (255, 0, 255), 8)
+    res = bios_video(0x4f07, bx=0, cx=100, dx=0)
+    assert res[0] == 0x004f, res
+    request("step 300")
+    _, dest = capture("b5-pan-x100")
+    px = png_pixel(dest, 10, 0)
+    out["pan_x100_pixel"] = list(px)
+    assert near(px, (255, 0, 0), 8), px
+    res = bios_video(0x4f07, bx=0, cx=0, dx=600)
+    assert res[0] == 0x004f, res
+    request("step 300")
+    _, dest = capture("b5-pan-y600")
+    px = png_pixel(dest, 10, 0)
+    out["pan_y600_pixel"] = list(px)
+    assert near(px, (0, 255, 0), 8), px
+    res = bios_video(0x4f07, bx=1)
+    out["4f07_get"] = [f"{v:04x}" for v in res]
+    assert res[0] == 0x004f and res[2] == 0 and res[3] == 600, res
+    assert bios_video(0x4f07, bx=0, cx=0, dx=0)[0] == 0x004f
+
+    # 4F05 banking across 1 MiB (windowed 0114): pan to y=640, write rows 655 and 656 through window A.
+    request("memw 0x600 " + "00" * 256)
+    assert bios_video(0x4f01, cx=0x114)[0] == 0x004f
+    mi = bytes.fromhex(request("memr 0x600 32")["data"])
+    gran, winsize, seg_a = struct.unpack_from("<HHH", mi, 4)[0], struct.unpack_from("<H", mi, 6)[0], struct.unpack_from("<H", mi, 8)[0]
+    out["window"] = {"gran_kb": gran, "size_kb": winsize, "seg_a": f"{seg_a:04x}"}
+    assert bios_video(0x4f02, bx=0x0114)[0] == 0x004f
+    write_gr(0x09, 0x26)
+    assert bios_video(0x4f07, bx=0, cx=0, dx=640)[0] == 0x004f
+    for y, colour in ((655, red), (656, grn)):
+        off = y * 1600
+        written = 0
+        while written < 1600:
+            pos = off + written
+            bank = pos // (gran * 1024)
+            assert bios_video(0x4f05, bx=0, dx=bank)[0] == 0x004f
+            win = pos % (gran * 1024)
+            n = min(512, 1600 - written, winsize * 1024 - win)
+            request(f"memw {(seg_a << 4) + win:#x} {(colour * 800)[written:written + n].hex()}")
+            written += n
+    request("step 300")
+    _, dest = capture("b5-bank-1mib")
+    a, b = png_pixel(dest, 50, 15), png_pixel(dest, 50, 16)
+    out["bank_pixels"] = [list(a), list(b)]
+    assert near(a, (255, 0, 0), 8) and near(b, (0, 255, 0), 8), (a, b)
+    assert bios_video(0x4f07, bx=0, cx=0, dx=0)[0] == 0x004f
+    assert bios_video(0x4f02, bx=0x4114)[0] == 0x004f
+    write_gr(0x09, 0x26)
+
+    # LCD / CRT selection (GR20 bits 1 and 0) and DPMS (4F10h): recorded, not judged.
+    gr20 = read_gr(0x20)
+    out["gr20_start"] = f"{gr20:02x}"
+    fill(lfb + 100 * 1600, red * 800)
+    for label, val in (("crt_only", (gr20 & ~0x02) | 0x01), ("lcd_only", (gr20 & ~0x01) | 0x02), ("both", gr20 | 0x03)):
+        write_gr(0x20, val)
+        request("step 300")
+        shot, dest = capture(f"b5-{label}")
+        out[label] = {"gr20": f"{read_gr(0x20):02x}", "screen": [shot["w"], shot["h"]],
+                      "pixel": list(png_pixel(dest, 50, 100)) if shot["h"] > 100 else None}
+    write_gr(0x20, gr20)
+    # LCD-only scanout against the panel size, per mode (the panel is the configured strap).
+    out["lcd_modes"] = {}
+    for mode in (0x0100, 0x0101, 0x0103, 0x0105, 0x0114, 0x0117, 0x0120):
+        res = bios_video(0x4f02, bx=0x4000 | mode)
+        if res[0] != 0x004f:
+            out["lcd_modes"][f"{mode:04x}"] = {"set": f"{res[0]:04x}"}
+            continue
+        write_gr(0x09, 0x26)
+        write_gr(0x20, (read_gr(0x20) & ~0x01) | 0x02)
+        request("step 400")
+        shot, dest = capture(f"b5-lcd-{mode:04x}")
+        out["lcd_modes"][f"{mode:04x}"] = {"gr20": f"{read_gr(0x20):02x}", "screen": [shot["w"], shot["h"]]}
+    assert bios_video(0x4f02, bx=0x4114)[0] == 0x004f
+    write_gr(0x09, 0x26)
+    write_gr(0x20, gr20)
+    out["dpms"] = {}
+    res = bios_video(0x4f10, bx=0)
+    out["dpms"]["caps"] = [f"{v:04x}" for v in res]
+    if res[0] == 0x004f:
+        for label, bh in (("standby", 1), ("suspend", 2), ("off", 4), ("on", 0)):
+            res = bios_video(0x4f10, bx=(bh << 8) | 1)
+            request("step 300")
+            shot, dest = capture(f"b5-dpms-{label}")
+            out["dpms"][label] = {"ret": f"{res[0]:04x}", "pixel": list(png_pixel(dest, 50, 100)) if shot["h"] > 100 else None}
+        res = bios_video(0x4f10, bx=2)
+        out["dpms"]["get"] = [f"{v:04x}" for v in res]
 
 
 def main():
