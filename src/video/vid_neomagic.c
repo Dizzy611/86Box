@@ -2600,7 +2600,20 @@ neomagic_in(uint16_t addr, void *priv)
                      * requests it with GR1C bit 3 and waits for this bit before powering
                      * the panel up or down again. Inferred; the sequence takes no time.
                      */
-                    return (svga->crtc[0x25] & ~0x02) | ((dev->gr[0x1c] & 0x08) ? 0x02 : 0x00);
+                    {
+                        uint8_t cr25 = (svga->crtc[0x25] & ~0x02) | ((dev->gr[0x1c] & 0x08) ? 0x02 : 0x00);
+
+                        /*
+                         * NM2200 bit 5: set with no external monitor. The 380Z VBIOS (IGET30WW,
+                         * C000:22E2, 4F14h BL=05h) reports a CRT when it is clear, and the
+                         * resume SMI then switches to the CRT alone (3000:1650). The sense
+                         * line is inferred from that code [B/I]. A physical 380D read CR25 00h
+                         * with no monitor, so the NM2093 keeps the stored bit.
+                         */
+                        if (dev->model == NEOMAGIC_NM2200)
+                            cr25 = (cr25 & ~0x20) | (dev->monitor ? 0x00 : 0x20);
+                        return cr25;
+                    }
                 case 0x2e:
                     /*
                      * Panel ID straps on bits 2-0: the IBM VBIOS reads them when the
