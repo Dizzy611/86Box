@@ -841,6 +841,14 @@ ctr_tick(ctr_t *ctr, void *priv)
     pit_t *pit = (pit_t *)priv;
     uint8_t state = ctr->state;
 
+    if (state == 7) {
+        /* Mode word without a new count on a timer that keeps counting
+           (pit_mode_word_keeps_count): run freely until the count arrives. */
+        if (ctr->gate)
+            ctr_decrease_count(ctr);
+        return;
+    }
+
     if ((state & 0x03) == 0x01) {
         /* This is true for all modes */
         ctr_load_count(ctr);
@@ -1305,7 +1313,13 @@ pit_write(uint16_t addr, uint8_t val, void *priv)
                     ctr->null_count = 1;
                     ctr->bcd        = (ctr->ctrl & 0x01);
                     ctr_set_out(ctr, !!ctr->m, dev);
-                    ctr->state = 0;
+                    if (pit_mode_word_keeps_count && (ctr->state >= 2)) {
+                        /* The board's timer keeps counting until a new count
+                           arrives, which then loads as after a fresh mode word. */
+                        ctr->state      = 7;
+                        ctr->incomplete = 1;
+                    } else
+                        ctr->state = 0;
                     if (ctr->latched) {
                         if ((dev->flags & (PIT_8254 | PIT_EXT_IO))) {
                             pit_log("PIT %i: Reload while counter is latched\n", t);

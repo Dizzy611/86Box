@@ -650,8 +650,7 @@ machine_at_tp380z_init(const machine_t *model)
        (B8h, no count) before each read of port 42h and waits for the count to
        move by 500. [I] The PIIX4 timer must keep counting over such a mode
        word, since the unmodified BIOS runs on the laptop; every 86Box timer
-       model stops instead, so this board asks for the PIIX4 behaviour. Only the
-       fast PIT (the default here) honours it; pit_mode = 0 hangs in POST. */
+       model stops instead, so this board asks for the PIIX4 behaviour. */
     pit_mode_word_keeps_count = 1;
 
     /* [X]/[B] Bus 0 topology: 00.0 440BX no-AGP, 02.0/.1 CardBus (A/B),
