@@ -6,7 +6,8 @@
  *
  *          This file is part of the 86Box distribution.
  *
- *          Experimental NeoMagic MagicGraph 128ZV (NM2093) emulation.
+ *          Experimental NeoMagic MagicGraph 128ZV (NM2093), MagicGraph 128XD (NM2160)
+ *          and MagicMedia 256AV (NM2200) emulation.
  *
  * Authors: Dizzy O'Malley-Morrison <dizzy@domad.science>
  *
@@ -41,7 +42,8 @@
 
 enum {
     NEOMAGIC_NM2093 = 0,
-    NEOMAGIC_NM2200 = 1
+    NEOMAGIC_NM2200 = 1,
+    NEOMAGIC_NM2160 = 2
 };
 
 #define NEOMAGIC_MODEL_MASK             0x00ffu
@@ -50,6 +52,7 @@ enum {
 #define NM2093_380D_ROM                 "roms/video/neomagic/380d.rom"
 #define NM2093_CFM31_ROM                "roms/video/neomagic/cfm31.rom"
 #define NM2200_380Z_ROM                 "roms/video/neomagic/380z.rom"
+#define NM2160_380XD_ROM                "roms/video/neomagic/380xd.rom"
 #define NM2093_VRAM_SIZE                0x120000
 #define NM2093_APERTURE_SIZE            0x400000
 #define NM2093_ADDRESS_MASK             0x1fffffu
@@ -129,6 +132,20 @@ enum {
 #define NM2200_BM_HEAD         0x8cu
 #define NM2200_BM_TAIL         0x8eu
 
+/*
+ * NM2160 bus-master registers. The Win9x driver (NMGC.DRV 1F22h) writes 80h, 84h and 88h and reads
+ * 8Eh and 90h on every enable, but issues bus-master commands only when the VBIOS or a Dell system
+ * string asks for them, which the 380XD does not [D]. Their layout differs from the NM2200's, so they
+ * are latched here and no DMA is performed.
+ */
+#define NM2160_BM_FIRST 0x80u
+#define NM2160_BM_LAST  0x93u
+#define NM2160_BM_TAIL  0x8eu
+
+/* NM2160 BAR2: the drivers use offsets 3C0h-3DFh as an alias of the VGA ports [D]. */
+#define NM2160_VGA_ALIAS_FIRST 0x3c0u
+#define NM2160_VGA_ALIAS_LAST  0x3dfu
+
 #define NM_CURSOR_CONTROL   0x100u
 #define NM_CURSOR_X         0x104u
 #define NM_CURSOR_Y         0x108u
@@ -161,6 +178,7 @@ typedef struct neomagic_t {
     rom_t           rom;
     mem_mapping_t   linear_mapping;
     mem_mapping_t   mmio_mapping;
+    mem_mapping_t   mmio2_mapping;
     pc_timer_t      gr_a1_timer;
     pc_timer_t      blt_timer;
     void           *i2c;
@@ -204,6 +222,11 @@ typedef struct neomagic_t {
     uint16_t        pci_subsys_vendor;
     uint16_t        pci_subsys_id;
     uint8_t         pci_command_mask;
+    uint32_t        mmio2_size;
+    uint8_t         three_bars;     /* Separate BAR1 (MMIO) and BAR2 (NM2160, NM2200). */
+    uint8_t         subsys_lock;    /* Subsystem ID writable under GR09/GR6E/GR6F (NM2160, NM2200). */
+    uint8_t         cursor_addr_gr; /* GR85/GR88 hold the cursor address (NM2160, NM2200). */
+    uint8_t         sr_ext;         /* SR08-1Fh exist (NM2160). */
     /* Device reset clears everything from here to the end of the structure. */
     uint64_t vram_write_deadline;
     uint32_t vram_write_addr;
@@ -258,6 +281,8 @@ typedef struct neomagic_t {
     uint32_t blt_rejects;
     uint8_t  cursor_regs[0x18];
     uint8_t  cr8e_bank[256];
+    uint8_t  sr[0x20];
+    uint8_t  nm2160_bm[NM2160_BM_LAST - NM2160_BM_FIRST + 1];
 } neomagic_t;
 
 /*
@@ -508,6 +533,7 @@ neomagic_mapping(neomagic_t *dev)
                 mem_mapping_disable(&dev->mmio_mapping);
             }
             break;
+        case NEOMAGIC_NM2160:
         case NEOMAGIC_NM2200:
             if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x40) && dev->mmio_bar) {
                 dev->mmio_base = dev->mmio_bar;
@@ -522,6 +548,15 @@ neomagic_mapping(neomagic_t *dev)
             mem_mapping_disable(&dev->mmio_mapping);
             break;
     }
+
+    /*
+     * The Win9x driver sets GR11 bit 6 after mapping BAR2, and the VBIOS sets it at POST [D][B];
+     * that it gates BAR2 together with BAR1 is inferred.
+     */
+    if (dev->model == NEOMAGIC_NM2160 && (dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x40) && dev->mmio2_bar)
+        mem_mapping_set_addr(&dev->mmio2_mapping, dev->mmio2_bar, dev->mmio2_size);
+    else
+        mem_mapping_disable(&dev->mmio2_mapping);
 
     if (dev->rom.rom) {
         if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->rom_bar & 1))
@@ -720,6 +755,29 @@ neomagic_panel_size(uint8_t model, uint8_t panel_id, int *pw, int *ph)
             case 4:
                 *pw = 1024;
                 *ph = 768;
+                break;
+            default:
+                *pw = 800;
+                *ph = 600;
+                break;
+        }
+        return;
+    }
+
+    if (model == NEOMAGIC_NM2160) {
+        /*
+         * Panel names in the 380XD VBIOS table at 8E91h, in ID order [B]: 0 36-bit XGA TFT,
+         * 4 Color 16-bit VGA DSTN, all others SVGA. That the straps index the table in this order,
+         * as on the 380D, is inferred.
+         */
+        switch (panel_id & 0x07) {
+            case 0:
+                *pw = 1024;
+                *ph = 768;
+                break;
+            case 4:
+                *pw = 640;
+                *ph = 480;
                 break;
             default:
                 *pw = 800;
@@ -2287,6 +2345,8 @@ neomagic_mmio_read(uint32_t addr, void *priv)
         if (offset >= NM2200_BM_TAIL && offset < NM2200_BM_TAIL + 2)
             return (dev->bm_tail >> ((offset - NM2200_BM_TAIL) * 8)) & 0xff;
     }
+    if (dev->model == NEOMAGIC_NM2160 && offset >= NM2160_BM_FIRST && offset <= NM2160_BM_LAST)
+        return dev->nm2160_bm[offset - NM2160_BM_FIRST];
     /* DOS text and active 16-bit cursor probes read zero; writes remain latched. */
     if (offset >= dev->cursor_mmio_base && offset < dev->cursor_mmio_base + sizeof(dev->cursor_regs))
         return 0;
@@ -2321,13 +2381,18 @@ neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
         dev->bm_tail   = (uint16_t) ((dev->bm_tail & ~(0xffu << shift)) | ((uint16_t) val << shift));
         if (offset == NM2200_BM_TAIL + 1)
             neomagic_bm_drain(dev);
+    } else if (dev->model == NEOMAGIC_NM2160 && offset >= NM2160_BM_FIRST && offset <= NM2160_BM_LAST) {
+        dev->nm2160_bm[offset - NM2160_BM_FIRST] = val;
+        if (offset == NM2160_BM_TAIL + 1)
+            pclog("%s: bus-master tail write %02x%02x not implemented (no DMA performed)\n", dev->log_prefix,
+                  val, dev->nm2160_bm[NM2160_BM_TAIL - NM2160_BM_FIRST]);
     } else if (offset >= dev->cursor_mmio_base && offset < dev->cursor_mmio_base + sizeof(dev->cursor_regs)) {
         dev->cursor_regs[offset - dev->cursor_mmio_base] = val;
         if (offset == dev->cursor_mmio_base)
             dev->gr[0x82] = val;
-        else if (dev->model == NEOMAGIC_NM2200 && offset == dev->cursor_mmio_base + 0x14)
+        else if (dev->cursor_addr_gr && offset == dev->cursor_mmio_base + 0x14)
             dev->gr[0x85] = val;
-        else if (dev->model == NEOMAGIC_NM2200 && offset == dev->cursor_mmio_base + 0x15)
+        else if (dev->cursor_addr_gr && offset == dev->cursor_mmio_base + 0x15)
             dev->gr[0x88] = val;
         neomagic_cursor_update(dev);
     } else if (offset >= NM_BLT_DATA) {
@@ -2399,6 +2464,60 @@ neomagic_mmio_writel(uint32_t addr, uint32_t val, void *priv)
     }
     neomagic_mmio_writew(addr, val, priv);
     neomagic_mmio_writew(addr + 2, val >> 16, priv);
+}
+
+/*
+ * NM2160 BAR2. Both drivers address the VGA registers at offsets 3C0h-3DFh, with byte and word
+ * accesses (palette, GR11, GR20, GR82, GRB0, SR0A/1C/1D) [D]. Nothing else in the window is known.
+ */
+static uint8_t
+neomagic_mmio2_read(uint32_t addr, void *priv)
+{
+    neomagic_t *dev    = priv;
+    uint32_t    offset = addr - dev->mmio2_bar;
+
+    if (offset >= NM2160_VGA_ALIAS_FIRST && offset <= NM2160_VGA_ALIAS_LAST)
+        return neomagic_in((uint16_t) offset, dev);
+    neomagic_log("%s: unimplemented BAR2 read offset=%06x\n", dev->log_prefix, offset);
+    return 0xff;
+}
+
+static uint16_t
+neomagic_mmio2_readw(uint32_t addr, void *priv)
+{
+    return neomagic_mmio2_read(addr, priv) | (neomagic_mmio2_read(addr + 1, priv) << 8);
+}
+
+static uint32_t
+neomagic_mmio2_readl(uint32_t addr, void *priv)
+{
+    return neomagic_mmio2_readw(addr, priv) | ((uint32_t) neomagic_mmio2_readw(addr + 2, priv) << 16);
+}
+
+static void
+neomagic_mmio2_write(uint32_t addr, uint8_t val, void *priv)
+{
+    neomagic_t *dev    = priv;
+    uint32_t    offset = addr - dev->mmio2_bar;
+
+    if (offset >= NM2160_VGA_ALIAS_FIRST && offset <= NM2160_VGA_ALIAS_LAST)
+        neomagic_out((uint16_t) offset, val, dev);
+    else
+        neomagic_log("%s: unimplemented BAR2 write offset=%06x value=%02x\n", dev->log_prefix, offset, val);
+}
+
+static void
+neomagic_mmio2_writew(uint32_t addr, uint16_t val, void *priv)
+{
+    neomagic_mmio2_write(addr, val, priv);
+    neomagic_mmio2_write(addr + 1, val >> 8, priv);
+}
+
+static void
+neomagic_mmio2_writel(uint32_t addr, uint32_t val, void *priv)
+{
+    neomagic_mmio2_writew(addr, val, priv);
+    neomagic_mmio2_writew(addr + 2, val >> 16, priv);
 }
 
 /*
@@ -2536,7 +2655,7 @@ neomagic_in(uint16_t addr, void *priv)
         return (svga->dac_addr + 1) & 0xff;
 
     if (addr == 0x3c5 && svga->seqaddr > 4)
-        return 0x00;
+        return (dev->sr_ext && svga->seqaddr >= 0x08 && svga->seqaddr <= 0x1f) ? dev->sr[svga->seqaddr] : 0x00;
     if (addr == 0x3c2) {
         /*
          * Monitor sense for an attached colour monitor. The IBM VBIOS needs
@@ -2636,9 +2755,16 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
      * as zero and SR06h ignores writes, locked or not; the other writes are
      * inferred to be ignored too. XFree86 3.3 takes a readable SR06h for a
      * Cirrus chip.
+     *
+     * The NM2160 has SR08-1Fh: its VBIOS saves and restores them and its drivers program
+     * SR08/09/0A/1C/1D for capture scaling [B][D]. They are kept as plain storage; their
+     * reset values and effects (and SR05-07h) are not known.
      */
-    if (addr == 0x3c5 && svga->seqaddr > 4)
+    if (addr == 0x3c5 && svga->seqaddr > 4) {
+        if (dev->sr_ext && svga->seqaddr >= 0x08 && svga->seqaddr <= 0x1f)
+            dev->sr[svga->seqaddr] = val;
         return;
+    }
 
     if (addr == 0x3cf && svga->gdcaddr >= 9) {
         uint8_t index = svga->gdcaddr;
@@ -2693,13 +2819,13 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
                     neomagic_cursor_update(dev);
                     break;
                 case 0x85:
-                    if (dev->model == NEOMAGIC_NM2200) {
+                    if (dev->cursor_addr_gr) {
                         dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL] = val;
                         neomagic_cursor_update(dev);
                     }
                     break;
                 case 0x88:
-                    if (dev->model == NEOMAGIC_NM2200) {
+                    if (dev->cursor_addr_gr) {
                         dev->cursor_regs[NM_CURSOR_ADDRESS - NM_CURSOR_CONTROL + 1] = val;
                         neomagic_cursor_update(dev);
                     }
@@ -2857,21 +2983,21 @@ neomagic_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
         case 0x15:
         case 0x16:
         case 0x17:
-            value = (dev->model == NEOMAGIC_NM2200) ? (dev->mmio_bar >> ((addr - 0x14) * 8)) : 0;
+            value = dev->three_bars ? (dev->mmio_bar >> ((addr - 0x14) * 8)) : 0;
             break;
         case 0x18:
         case 0x19:
         case 0x1a:
         case 0x1b:
-            value = (dev->model == NEOMAGIC_NM2200) ? (dev->mmio2_bar >> ((addr - 0x18) * 8)) : 0;
+            value = dev->three_bars ? (dev->mmio2_bar >> ((addr - 0x18) * 8)) : 0;
             break;
         case 0x2c:
         case 0x2d:
-            value = (dev->model == NEOMAGIC_NM2200) ? (dev->pci_subsys_vendor >> ((addr - 0x2c) * 8)) : 0;
+            value = dev->subsys_lock ? (dev->pci_subsys_vendor >> ((addr - 0x2c) * 8)) : 0;
             break;
         case 0x2e:
         case 0x2f:
-            value = (dev->model == NEOMAGIC_NM2200) ? (dev->pci_subsys_id >> ((addr - 0x2e) * 8)) : 0;
+            value = dev->subsys_lock ? (dev->pci_subsys_id >> ((addr - 0x2e) * 8)) : 0;
             break;
         case 0x30:
         case 0x31:
@@ -2913,7 +3039,7 @@ neomagic_pci_write(UNUSED(int func), int addr, UNUSED(int len), uint8_t val, voi
             }
             break;
         case 0x14 ... 0x17:
-            if (dev->model == NEOMAGIC_NM2200) {
+            if (dev->three_bars) {
                 int shift     = (addr - 0x14) * 8;
                 dev->mmio_bar = (dev->mmio_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
                 dev->mmio_bar &= ~(dev->mmio_size - 1);
@@ -2921,21 +3047,23 @@ neomagic_pci_write(UNUSED(int func), int addr, UNUSED(int len), uint8_t val, voi
             }
             break;
         case 0x18 ... 0x1b:
-            if (dev->model == NEOMAGIC_NM2200) {
+            if (dev->three_bars) {
                 int shift      = (addr - 0x18) * 8;
                 dev->mmio2_bar = (dev->mmio2_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
-                dev->mmio2_bar &= ~(dev->mmio_size - 1);
+                dev->mmio2_bar &= ~(dev->mmio2_size - 1);
+                if (dev->model == NEOMAGIC_NM2160)
+                    neomagic_mapping(dev);
             }
             break;
         case 0x2c ... 0x2d:
             /* Subsystem ID writes are unlocked via GR09=26h, GR6E=00h, GR6F bit 7 [B]. */
-            if (dev->model == NEOMAGIC_NM2200 && dev->gr[0x09] == 0x26 && dev->gr[0x6e] == 0x00 && (dev->gr[0x6f] & 0x80)) {
+            if (dev->subsys_lock && dev->gr[0x09] == 0x26 && dev->gr[0x6e] == 0x00 && (dev->gr[0x6f] & 0x80)) {
                 int shift              = (addr - 0x2c) * 8;
                 dev->pci_subsys_vendor = (dev->pci_subsys_vendor & ~(0xffu << shift)) | ((uint16_t) val << shift);
             }
             break;
         case 0x2e ... 0x2f:
-            if (dev->model == NEOMAGIC_NM2200 && dev->gr[0x09] == 0x26 && dev->gr[0x6e] == 0x00 && (dev->gr[0x6f] & 0x80)) {
+            if (dev->subsys_lock && dev->gr[0x09] == 0x26 && dev->gr[0x6e] == 0x00 && (dev->gr[0x6f] & 0x80)) {
                 int shift          = (addr - 0x2e) * 8;
                 dev->pci_subsys_id = (dev->pci_subsys_id & ~(0xffu << shift)) | ((uint16_t) val << shift);
             }
@@ -2975,6 +3103,20 @@ neomagic_reset(void *priv)
         case NEOMAGIC_NM2093:
             if (dev->onboard)
                 svga->crtc[0x1b] = 0x02;
+            break;
+        case NEOMAGIC_NM2160:
+            /*
+             * The subsystem ID is 1014:00BAh once the 380XD system BIOS has written it; the
+             * power-on value is not known, and the vendor and device IDs are assumed [I].
+             * GR85/86/88/89 are the values the 380XD VBIOS table programs (7F/7F/0C/0E) [B];
+             * their power-on values are not known either.
+             */
+            dev->pci_subsys_vendor = 0x10c8;
+            dev->pci_subsys_id     = 0x0004;
+            dev->gr[0x85]          = dev->default_cursor_addr & 0xff;
+            dev->gr[0x86]          = 0x7f;
+            dev->gr[0x88]          = dev->default_cursor_addr >> 8;
+            dev->gr[0x89]          = 0x0e;
             break;
         case NEOMAGIC_NM2200:
             dev->pci_subsys_vendor = 0x10c8;
@@ -3049,6 +3191,40 @@ neomagic_init_model(neomagic_t *dev, const device_t *info)
             dev->chip_id             = 0x45;   /* [I] Distinct from NM2093 0x43; physical [M] unmeasured. */
             dev->default_cursor_addr = 0x0e9f; /* 0x27f800, 2 KiB below 2.5 MiB. */
             dev->log_prefix          = "NM2200";
+            dev->mmio2_size          = dev->mmio_size;
+            dev->three_bars          = 1;
+            dev->subsys_lock         = 1;
+            dev->cursor_addr_gr      = 1;
+            return 1;
+        case NEOMAGIC_NM2160:
+            /*
+             * NeoMagic MagicGraph 128XD, ThinkPad 380XD (ainotes/380xd/nm2160-b3.md). 2 MiB of VRAM,
+             * of which the VBIOS reports 7FCh KiB, keeping 4 KiB at the top for the cursor [B][D].
+             * BAR1 is 2 MiB: the drivers use its first MiB for registers and the second as the host
+             * data port, and the MMX board's BIOS places it on a 2 MiB boundary (49200000h) [D][B].
+             * The 16 MiB BAR0 and 1 MiB BAR2 are the smallest sizes that fit the drivers and the
+             * gaps both 380XD BIOSes leave [I]. How VRAM repeats inside BAR0 is not measured.
+             */
+            dev->vram_size           = 0x200000;
+            dev->vram_alloc          = 0x200000;
+            dev->decode_mask         = 0x1fffffu;
+            dev->address_mask        = 0x1fffffu;
+            dev->aperture_size       = 0x1000000;
+            dev->linear_size         = 0x1000000;
+            dev->mmio_offset         = 0;
+            dev->mmio_size           = 0x200000;
+            dev->mmio2_size          = 0x100000;
+            dev->cursor_mmio_base    = NM_CURSOR_CONTROL; /* MMIO+100h, as the NM2093 [D]. */
+            dev->pci_device_id       = 0x0004;
+            dev->pci_revision        = 0x01;  /* [I] unmeasured. */
+            dev->pci_command_mask    = 0x07;  /* The drivers program bus-master registers [D]. */
+            dev->chip_id             = 0x44;  /* [S] X.Org; drivers take chip 4 from CR1A & 9Fh [D]. */
+            dev->default_cursor_addr = 0x0c7f; /* ((7Fh << 4) | 0Ch) << 10 = 1FF000h [B][D]. */
+            dev->log_prefix          = "NM2160";
+            dev->three_bars          = 1;
+            dev->subsys_lock         = 1;
+            dev->cursor_addr_gr      = 1;
+            dev->sr_ext              = 1;
             return 1;
         default:
             pclog("NeoMagic: unknown model %u\n", dev->model);
@@ -3077,6 +3253,16 @@ neomagic_init_rom(neomagic_t *dev, const device_t *info, const device_context_t 
             bios = device_get_config_bios("bios");
             if (!bios) {
                 pclog("NeoMagic: standalone NM2200 VBIOS is not configured\n");
+                return 0;
+            }
+            break;
+        case NEOMAGIC_NM2160:
+            /* On the 380XD the system BIOS installs the VBIOS. */
+            if (dev->onboard)
+                return 1;
+            bios = device_get_config_bios("bios");
+            if (!bios) {
+                pclog("NeoMagic: standalone NM2160 VBIOS is not configured\n");
                 return 0;
             }
             break;
@@ -3146,12 +3332,15 @@ neomagic_init(const device_t *info)
     mem_debug_add(neomagic_read_linear, neomagic_write_linear, neomagic_debug_ptr_linear);
     mem_mapping_add(&dev->mmio_mapping, 0, 0, neomagic_mmio_read, neomagic_mmio_readw, neomagic_mmio_readl,
                     neomagic_mmio_write, neomagic_mmio_writew, neomagic_mmio_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_add(&dev->mmio2_mapping, 0, 0, neomagic_mmio2_read, neomagic_mmio2_readw, neomagic_mmio2_readl,
+                    neomagic_mmio2_write, neomagic_mmio2_writew, neomagic_mmio2_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_disable(&dev->mmio2_mapping);
     timer_add(&dev->gr_a1_timer, neomagic_gr_a1_tick, dev, 0);
     timer_add(&dev->blt_timer, NULL, dev, 0);
     timer_set_delay_u64(&dev->gr_a1_timer, (TIMER_USEC * 15625) / 1024);
     dev->i2c = i2c_gpio_init("ddc_neomagic");
     neomagic_init_panel(dev, &context);
-    pci_add_card((dev->model == NEOMAGIC_NM2200 && dev->onboard) ? PCI_ADD_VIDEO : PCI_ADD_NORMAL,
+    pci_add_card((dev->three_bars && dev->onboard) ? PCI_ADD_VIDEO : PCI_ADD_NORMAL,
                  neomagic_pci_read, neomagic_pci_write, dev, &dev->pci_slot);
     cpu_bus_timestamp_users++;
     neomagic_reset(dev);
@@ -3412,6 +3601,102 @@ const device_t neomagic_nm2200_device = {
     .speed_changed = neomagic_speed_changed,
     .force_redraw  = neomagic_force_redraw,
     .config        = neomagic_nm2200_config
+};
+
+/*
+   NM2160 panel ID straps, named after the 380XD VBIOS panel table (8E91h) [B]. The 2635-8AU has a
+   12.1-inch 800x600 HPA (dual-scan) panel, one of the SVGA DSTN entries; default 3 is provisional
+   until CR2E is read on the laptop.
+ */
+#define NEOMAGIC_NM2160_PANEL_CONFIG \
+    { \
+        .name           = "panel", \
+        .description    = "Panel ID", \
+        .type           = CONFIG_SELECTION, \
+        .default_string = NULL, \
+        .default_int    = 3, \
+        .file_filter    = NULL, \
+        .spinner        = { 0 }, \
+        .selection      = { \
+            { .description = "0: 36-bit XGA TFT",         .value = 0 }, \
+            { .description = "1: LG SVGA TFT 18-bit",     .value = 1 }, \
+            { .description = "2: Samsung 18-bit SVGA TFT", .value = 2 }, \
+            { .description = "3: SVGA DSTN 120/170Hz",    .value = 3 }, \
+            { .description = "4: Color 16-bit VGA DSTN",  .value = 4 }, \
+            { .description = "5: Sanyo SVGA DSTN 18-bit", .value = 5 }, \
+            { .description = "6: DTI SVGA TFT 18-bit",    .value = 6 }, \
+            { .description = "7: Color 16-bit SVGA DSTN", .value = 7 }, \
+            { .description = "" } \
+        }, \
+        .bios           = { { 0 } } \
+    }, \
+    { \
+        .name           = "panel_scaling", \
+        .description    = "Native Panel Scaling (Fn+F8)", \
+        .type           = CONFIG_BINARY, \
+        .default_string = NULL, \
+        .default_int    = 0, \
+        .file_filter    = NULL, \
+        .spinner        = { 0 }, \
+        .selection      = { { 0 } }, \
+        .bios           = { { 0 } } \
+    },
+
+static const device_config_t neomagic_nm2160_panel_config[] = {
+    NEOMAGIC_NM2160_PANEL_CONFIG
+    NEOMAGIC_DDC_CONFIG(0)
+    { .name = "", .description = "", .type = CONFIG_END }
+};
+
+/*
+   Standalone NM2160 card for desktop testing with the 40 KiB 380XD VBIOS (FL1 module 60020h,
+   identical in ICET31WW and IFET19WW). It keeps a 64 KiB expansion ROM BAR. The VBIOS was written
+   for the 380XD system BIOS, which sets the subsystem ID and answers its INT 15h 5Fxxh calls;
+   on a desktop those calls are unanswered.
+ */
+static const device_config_t neomagic_nm2160_config[] = {
+    { .name           = "bios",
+      .description    = "BIOS",
+      .type           = CONFIG_BIOS,
+      .default_string = "380xd",
+      .bios           = {
+          { .name          = "ThinkPad 380XD ICET31WW/IFET19WW VBIOS",
+            .internal_name = "380xd",
+            .bios_type     = BIOS_NORMAL,
+            .files_no      = 1,
+            .size          = 0xa000,
+            .files         = { NM2160_380XD_ROM } },
+          { .files_no = 0 } } },
+    NEOMAGIC_NM2160_PANEL_CONFIG
+    NEOMAGIC_DDC_CONFIG(1)
+    { .name = "", .description = "", .type = CONFIG_END }
+};
+
+const device_t neomagic_nm2160_device = {
+    .name          = "NeoMagic MagicGraph 128XD",
+    .internal_name = "neomagic_nm2160",
+    .flags         = DEVICE_PCI,
+    .local         = NEOMAGIC_NM2160,
+    .init          = neomagic_init,
+    .close         = neomagic_close,
+    .reset         = neomagic_reset,
+    .speed_changed = neomagic_speed_changed,
+    .force_redraw  = neomagic_force_redraw,
+    .config        = neomagic_nm2160_config
+};
+
+/* The NM2160 in the ThinkPad 380XD: no expansion ROM BAR, VBIOS in the system BIOS. */
+const device_t neomagic_nm2160_onboard_device = {
+    .name          = "NeoMagic MagicGraph 128XD (On-Board)",
+    .internal_name = "neomagic_nm2160_onboard",
+    .flags         = DEVICE_PCI,
+    .local         = NEOMAGIC_NM2160 | NEOMAGIC_ONBOARD,
+    .init          = neomagic_init,
+    .close         = neomagic_close,
+    .reset         = neomagic_reset,
+    .speed_changed = neomagic_speed_changed,
+    .force_redraw  = neomagic_force_redraw,
+    .config        = neomagic_nm2160_panel_config
 };
 
 const device_t neomagic_nm2200_onboard_device = {

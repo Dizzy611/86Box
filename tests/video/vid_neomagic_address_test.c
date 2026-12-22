@@ -414,6 +414,8 @@ device_get_bios_file(const device_t *dev, const char *internal_name, unsigned in
     (void) file_no;
     if (internal_name && !strcmp(internal_name, "380z"))
         return "roms/video/neomagic/380z.rom";
+    if (internal_name && !strcmp(internal_name, "380xd"))
+        return "roms/video/neomagic/380xd.rom";
     return "roms/video/neomagic/380d.rom";
 }
 
@@ -1520,6 +1522,348 @@ test_group8_b5_registers_and_device(neomagic_t *nm22, neomagic_t *nm20)
     }
 }
 
+/* -------- Group 9: NM2160 (128XD) identity, BARs, aliases, cursor, SR08-1Fh, bus master -------- */
+static void
+test_group9_nm2160(neomagic_t *nm20)
+{
+    mock_cfg_panel = 3;
+    neomagic_t *xd = neomagic_init(&neomagic_nm2160_onboard_device);
+    CHECK(xd != NULL);
+    CHECK(xd->model == NEOMAGIC_NM2160 && xd->onboard);
+    CHECK(xd->rom.rom == NULL);
+    CHECK(xd->svga.vram_max == 0x200000);
+    CHECK(xd->dstn == NULL);
+
+    /* Identity and reset values. */
+    CHECK(pci_read32(xd, 0x00) == 0x000410c8u);
+    CHECK(neomagic_pci_read(0, 0x08, 1, xd) == 0x01);
+    CHECK(pci_read32(xd, 0x2c) == 0x000410c8u);
+    CHECK(pci_read32(xd, 0x30) == 0x00000000u);
+    neomagic_out(0x3c2, 0x03, xd);
+    gr_write(xd, 0x09, 0x26);
+    neomagic_out(0x3d4, 0x1a, xd);
+    CHECK(neomagic_in(0x3d5, xd) == 0x44);
+    CHECK(gr_read(xd, 0x85) == 0x7f && gr_read(xd, 0x86) == 0x7f);
+    CHECK(gr_read(xd, 0x88) == 0x0c && gr_read(xd, 0x89) == 0x0e);
+    CHECK(xd->svga.hwcursor.addr == 0x1ff000u);
+
+    /* BAR sizing: BAR0 16 MiB prefetchable, BAR1 2 MiB, BAR2 1 MiB; no ROM BAR on board. */
+    pci_write32(xd, 0x10, 0xffffffffu);
+    pci_write32(xd, 0x14, 0xffffffffu);
+    pci_write32(xd, 0x18, 0xffffffffu);
+    pci_write32(xd, 0x30, 0xffffffffu);
+    CHECK(pci_read32(xd, 0x10) == 0xff000008u);
+    CHECK(pci_read32(xd, 0x14) == 0xffe00000u);
+    CHECK(pci_read32(xd, 0x18) == 0xfff00000u);
+    CHECK(pci_read32(xd, 0x30) == 0x00000000u);
+    neomagic_pci_write(0, 0x04, 1, 0x07, xd);
+    CHECK(neomagic_pci_read(0, 0x04, 1, xd) == 0x07);
+
+    /* Subsystem lock as written by the 380XD BIOS (INT 15h 5F10h): 1014:00BAh. */
+    pci_write32(xd, 0x2c, 0x00ba1014u);
+    CHECK(pci_read32(xd, 0x2c) == 0x000410c8u);
+    gr_write(xd, 0x6e, 0x00);
+    gr_write(xd, 0x6f, 0x80);
+    pci_write32(xd, 0x2c, 0x00ba1014u);
+    gr_write(xd, 0x6f, 0x00);
+    CHECK(pci_read32(xd, 0x2c) == 0x00ba1014u);
+
+    /* The MMX board's layout: BAR0 48000000h, BAR1 49200000h, BAR2 49000000h. */
+    pci_write32(xd, 0x10, 0x48000000u);
+    pci_write32(xd, 0x14, 0x49200000u);
+    pci_write32(xd, 0x18, 0x49000000u);
+    gr_write(xd, 0x11, 0x80);
+    CHECK(!xd->mmio_mapping.enable && !xd->mmio2_mapping.enable);
+    gr_write(xd, 0x11, 0xc0);
+    CHECK(xd->mmio_base == 0x49200000u && xd->mmio_mapping.enable && xd->mmio_mapping.size == 0x200000);
+    CHECK(xd->mmio2_mapping.enable && xd->mmio2_mapping.base == 0x49000000u && xd->mmio2_mapping.size == 0x100000);
+    neomagic_pci_write(0, 0x04, 1, 0x05, xd);
+    CHECK(!xd->mmio_mapping.enable && !xd->mmio2_mapping.enable);
+    neomagic_pci_write(0, 0x04, 1, 0x07, xd);
+
+    /* BAR2 VGA alias: GR index/data and DAC; other offsets read FFh. MMIO1 has no alias. */
+    neomagic_mmio2_writew(0x49000000u + 0x3ce, 0x5a30, xd);
+    CHECK(gr_read(xd, 0x30) == 0x5a);
+    neomagic_mmio2_write(0x49000000u + 0x3ce, 0x30, xd);
+    CHECK(neomagic_mmio2_read(0x49000000u + 0x3cf, xd) == 0x5a);
+    CHECK(neomagic_mmio2_read(0x49000000u + 0x3bf, xd) == 0xff);
+    CHECK(neomagic_mmio2_read(0x49000000u + 0x3e0, xd) == 0xff);
+    neomagic_mmio_write(xd->mmio_base + 0x3ce, 0x31, xd);
+    neomagic_mmio_write(xd->mmio_base + 0x3cf, 0x77, xd);
+    CHECK(gr_read(xd, 0x31) == 0x00);
+
+    /* Cursor registers at MMIO+100h (not +1000h); the address register mirrors GR85/GR88. */
+    neomagic_mmio_write(xd->mmio_base + 0x104, 0x20, xd);
+    neomagic_mmio_write(xd->mmio_base + 0x108, 0x10, xd);
+    CHECK(xd->svga.hwcursor.x == 0x20 && xd->svga.hwcursor.y == 0x10);
+    neomagic_mmio_write(xd->mmio_base + 0x114, 0x7e, xd);
+    CHECK(gr_read(xd, 0x85) == 0x7e);
+    CHECK(xd->svga.hwcursor.addr == (((0x7eu << 4) | 0x0cu) << 10));
+    gr_write(xd, 0x85, 0x7f);
+    CHECK(xd->svga.hwcursor.addr == 0x1ff000u);
+
+    /* SR08-1Fh are storage on the NM2160; SR05-07h still read zero; the NM2093 keeps none. */
+    for (uint8_t i = 0x05; i <= 0x1f; i++) {
+        neomagic_out(0x3c4, i, xd);
+        neomagic_out(0x3c5, (uint8_t) (0xa0 + i), xd);
+    }
+    for (uint8_t i = 0x05; i <= 0x1f; i++) {
+        neomagic_out(0x3c4, i, xd);
+        CHECK(neomagic_in(0x3c5, xd) == ((i >= 0x08) ? (uint8_t) (0xa0 + i) : 0x00));
+    }
+    neomagic_mmio2_writew(0x49000000u + 0x3c4, 0x330a, xd);
+    neomagic_out(0x3c4, 0x0a, xd);
+    CHECK(neomagic_in(0x3c5, xd) == 0x33);
+    neomagic_out(0x3c4, 0x08, nm20);
+    neomagic_out(0x3c5, 0x55, nm20);
+    CHECK(neomagic_in(0x3c5, nm20) == 0x00);
+    neomagic_reset(xd);
+    neomagic_out(0x3c4, 0x1c, xd);
+    CHECK(neomagic_in(0x3c5, xd) == 0x00);
+
+    /* Bus-master registers latch (the driver's enable sequence); no DMA. */
+    pci_write32(xd, 0x14, 0x49200000u);
+    gr_write(xd, 0x09, 0x26);
+    gr_write(xd, 0x11, 0xc0);
+    neomagic_mmio_writel(xd->mmio_base + 0x80, 0x00ff0f04u, xd);
+    neomagic_mmio_writel(xd->mmio_base + 0x88, 0x00123000u, xd);
+    CHECK(neomagic_mmio_readl(xd->mmio_base + 0x80, xd) == 0x00ff0f04u);
+    CHECK(neomagic_mmio_readl(xd->mmio_base + 0x88, xd) == 0x00123000u);
+    CHECK(neomagic_mmio_readw(xd->mmio_base + 0x8e, xd) == 0x0000);
+    neomagic_mmio_writew(xd->mmio_base + 0x8e, 0x0010, xd);
+    CHECK(neomagic_mmio_readw(xd->mmio_base + 0x8e, xd) == 0x0010);
+    CHECK(xd->bm_ctrl == 0 && xd->bm_tail == 0);
+    neomagic_close(xd);
+
+    /* Panel sizes from the 380XD VBIOS table. */
+    static const int exp_2160[8][2] = {
+        { 1024, 768 }, { 800, 600 }, { 800, 600 }, { 800, 600 },
+        {  640, 480 }, { 800, 600 }, { 800, 600 }, { 800, 600 },
+    };
+    for (uint8_t pid = 0; pid < 8; pid++) {
+        int pw = 0, ph = 0;
+        neomagic_panel_size(NEOMAGIC_NM2160, pid, &pw, &ph);
+        CHECK(pw == exp_2160[pid][0] && ph == exp_2160[pid][1]);
+    }
+
+    /* Standalone card: ROM BAR, VBIOS required. */
+    mock_cfg_bios = "380xd";
+    neomagic_t *xd_ext = neomagic_init(&neomagic_nm2160_device);
+    CHECK(xd_ext != NULL && !xd_ext->onboard);
+    CHECK(xd_ext->rom.rom != NULL && xd_ext->rom.sz == 0x10000);
+    pci_write32(xd_ext, 0x30, 0xffffffffu);
+    CHECK(pci_read32(xd_ext, 0x30) == 0xffff0001u);
+    neomagic_close(xd_ext);
+    mock_cfg_bios = NULL;
+    CHECK(neomagic_init(&neomagic_nm2160_device) == NULL);
+    mock_cfg_bios = "380d";
+
+    /* The NM2093 still has one BAR and no subsystem ID. */
+    CHECK(pci_read32(nm20, 0x14) == 0 && pci_read32(nm20, 0x18) == 0 && pci_read32(nm20, 0x2c) == 0);
+}
+
+/* -------- Group 10 (B4): NM2160 2 MiB addressing via CPU, banking, scanout, cursor, overlay, blitter --------
+ * The NM2093 limit at 0x120000 must not apply. Above 2 MiB the model folds addresses with the
+ * 21-bit decode mask, as the NM2093 does; wrap versus holes on the NM2160 is not measured [I]. */
+static void
+render_row_check(svga_t *s, uint32_t row, uint32_t stride, int bpp24, const uint8_t *src, uint32_t width)
+{
+    s->displine       = (int) row;
+    s->memaddr        = row * stride;
+    s->firstline_draw = 2000;
+    if (bpp24)
+        svga_render_24bpp_highres(s);
+    else
+        svga_render_16bpp_highres(s);
+    CHECK(s->firstline_draw == (int) row);
+    uint32_t *line = mock_monitor.target_buffer->line[row + (uint32_t) s->y_add] + s->x_add;
+    for (uint32_t x = 0; x < width; x++) {
+        uint32_t expect;
+        if (bpp24)
+            expect = src[3 * x] | ((uint32_t) src[3 * x + 1] << 8) | ((uint32_t) src[3 * x + 2] << 16);
+        else
+            expect = mock_16to32_buf[src[2 * x] | ((uint32_t) src[2 * x + 1] << 8)];
+        CHECK(line[x] == expect);
+    }
+}
+
+static void
+test_group10_nm2160_addressing(void)
+{
+    mock_cfg_panel = 3;
+    neomagic_t *xd = neomagic_init(&neomagic_nm2160_onboard_device);
+    CHECK(xd != NULL);
+    svga_t *s = &xd->svga;
+    setup_card_basic(xd, 1);
+    neomagic_pci_write(0, 0x14, 1, 0x00, xd);
+    neomagic_pci_write(0, 0x15, 1, 0x00, xd);
+    neomagic_pci_write(0, 0x16, 1, 0x20, xd);
+    neomagic_pci_write(0, 0x17, 1, 0x49, xd); /* BAR1 0x49200000 */
+    neomagic_pci_write(0, 0x04, 1, 0x07, xd);
+    gr_write(xd, 0x11, 0xc0);
+    CHECK(xd->mmio_base == 0x49200000u);
+    CHECK(xd->vram_size == 0x200000 && xd->vram_alloc == 0x200000);
+
+    /* CPU LFB: both sides of 0x120000 and of 0x200000; last byte; crossing words and dwords. */
+    clear_changed(s, xd->vram_alloc);
+    neomagic_write_linear(0x000000, 0x11, s);
+    neomagic_write_linear(0x11ffff, 0x22, s);
+    neomagic_write_linear(0x120000, 0x33, s);
+    neomagic_write_linear(0x1fffff, 0x44, s);
+    CHECK(neomagic_read_linear(0x000000, s) == 0x11);
+    CHECK(neomagic_read_linear(0x11ffff, s) == 0x22);
+    CHECK(neomagic_read_linear(0x120000, s) == 0x33 && s->vram[0x120000] == 0x33);
+    CHECK(neomagic_read_linear(0x1fffff, s) == 0x44 && s->vram[0x1fffff] == 0x44);
+    CHECK(s->changedvram[0x11f] == 2 && s->changedvram[0x120] == 2 && s->changedvram[0x1ff] == 2);
+    CHECK(neomagic_read_linear(0x200000, s) == 0x11);            /* folds [I] */
+    CHECK(neomagic_read_linear(0x3fffff, s) == 0x44);
+    neomagic_write_linear(0x200001, 0x5a, s);
+    CHECK(s->vram[0x000001] == 0x5a);
+    neomagic_writel_linear(0x11fffe, 0xa1b2c3d4u, s);           /* NM2093 gives 0xffffc3d4 here */
+    CHECK(neomagic_readl_linear(0x11fffe, s) == 0xa1b2c3d4u);
+    neomagic_writew_linear(0x11ffff, 0x89ab, s);
+    CHECK(neomagic_readw_linear(0x11ffff, s) == 0x89ab && s->vram[0x11ffff] == 0xab && s->vram[0x120000] == 0x89);
+    neomagic_writel_linear(0x1ffffc, 0x12345678u, s);
+    CHECK(neomagic_readl_linear(0x1ffffc, s) == 0x12345678u && s->vram[0x1fffff] == 0x12);
+
+    /* Banked: GR15 0x47/0x48 cross 0x120000, 0x7f ends at 0x1fffff, 0x80 folds to 0 [I]. */
+    gr_write(xd, 0x15, 0x47);
+    neomagic_write(0xa3fff, 0x21, s);
+    CHECK(s->vram[0x11ffff] == 0x21);
+    gr_write(xd, 0x15, 0x48);
+    neomagic_write(0xa0000, 0x32, s);
+    CHECK(neomagic_read(0xa0000, s) == 0x32 && s->vram[0x120000] == 0x32);
+    gr_write(xd, 0x15, 0x7f);
+    clear_changed(s, xd->vram_alloc);
+    neomagic_write(0xa3fff, 0x43, s);
+    CHECK(neomagic_read(0xa3fff, s) == 0x43 && s->vram[0x1fffff] == 0x43 && s->changedvram[0x1ff] == 2);
+    neomagic_writew(0xa0fff, 0x1122, s);
+    CHECK(s->vram[0x1fcfff] == 0x22 && s->vram[0x1fd000] == 0x11);
+    CHECK(s->changedvram[0x1fc] == 2 && s->changedvram[0x1fd] == 2);
+    s->vram[0x000000] = 0x19;
+    gr_write(xd, 0x15, 0x80);
+    CHECK(neomagic_read(0xa0000, s) == 0x19);
+    gr_write(xd, 0x15, 0x00);
+
+    /* Scanout: bottom rows of 800x600x24 (row 599 at 0x15f0a0) and 1024x768x16 (row 767 at 0x17f800),
+     * written through the LFB with dirty tracking only. */
+    static uint8_t row24[2400], row16[2048];
+    for (uint32_t x = 0; x < 800; x++) {
+        row24[3 * x]     = (uint8_t) (0x80 + (x & 0x7f));
+        row24[3 * x + 1] = (uint8_t) (x >> 2);
+        row24[3 * x + 2] = 0xee;
+    }
+    for (uint32_t x = 0; x < 1024; x++) {
+        row16[2 * x]     = (uint8_t) x;
+        row16[2 * x + 1] = (uint8_t) (0xf8 ^ (x >> 3));
+    }
+    gr_write(xd, 0x06, 0x01);
+    gr_write(xd, 0x90, 0x04); /* 24bpp */
+    cr_write(xd, 0x17, 0xc3); /* byte mode: linear scanout addresses */
+    svga_recalctimings(s);
+    s->x_add       = 8;
+    s->y_add       = 16;
+    s->scrblank    = 0;
+    s->lowres      = 0;
+    s->scrollcache = 0;
+    clear_changed(s, xd->vram_alloc);
+    s->fullchange = 0;
+    write_linear_pattern_bytes(xd, 599u * 2400u, row24, 2400);
+    s->hdisp = 800;
+    render_row_check(s, 599, 2400, 1, row24, 800);
+    clear_changed(s, xd->vram_alloc);
+    write_linear_pattern_bytes(xd, 767u * 2048u, row16, 2048);
+    s->hdisp = 1024;
+    render_row_check(s, 767, 2048, 0, row16, 1024);
+    s->fullchange = 1;
+    /* Pitch overflow: a row starting 0x1ffc00 runs past 2 MiB and must not read outside VRAM. */
+    s->displine = 0;
+    s->memaddr  = 0x1ffc00u;
+    svga_render_24bpp_highres(s);
+
+    /* Cursor: default 0x1ff000 and the top 1 KiB (0x1ffc00, row 63 ends at 0x1fffff) draw. */
+    CHECK(s->hwcursor.addr == 0x1ff000u);
+    neomagic_mmio_writel(xd->mmio_base + 0x110, 0x00ff00u, xd);
+    memset(&s->vram[0x1ff000], 0, 0x1000);
+    s->vram[0x1ff000 + 8]           = 0x80;
+    s->vram[0x1ffc00 + 63 * 16 + 8] = 0xc0;
+    const uint32_t cbase[2] = { 0x1ff000u, 0x1ffc00u + 63u * 16u };
+    for (int i = 0; i < 2; i++) {
+        memset(mock_monitor.target_buffer->line[10], 0, 64 * sizeof(uint32_t));
+        s->hwcursor_latch.addr = cbase[i];
+        s->hwcursor_latch.x    = 16;
+        s->x_add               = 0;
+        neomagic_cursor_draw(s, 10);
+        CHECK(mock_monitor.target_buffer->line[10][16] == 0x00ff00u);
+        CHECK((mock_monitor.target_buffer->line[10][17] == 0x00ff00u) == (i == 1));
+    }
+    memset(mock_monitor.target_buffer->line[10], 0x5a, 64 * sizeof(uint32_t));
+    s->hwcursor_latch.addr = 0x200000u;
+    neomagic_cursor_draw(s, 10);
+    CHECK(mock_monitor.target_buffer->line[10][16] == 0x5a5a5a5au);
+
+    /* Overlay: RGB565 above 0x120000 and the last pixel at 0x1ffffe; YUY2 needs 4 bytes. */
+    gr_write(xd, 0x90, 0x04);
+    gr_write(xd, 0xb1, 0x00);
+    gr_write(xd, 0xb2, 0x00);
+    gr_write(xd, 0xb3, 0x03);
+    gr_write(xd, 0xb4, 0x00);
+    gr_write(xd, 0xb5, 10);
+    gr_write(xd, 0xb6, 10);
+    gr_write(xd, 0xba, 0x00);
+    gr_write(xd, 0xbb, 0x08);
+    gr_write(xd, 0xc0, 0x10);
+    gr_write(xd, 0xc1, 0x00);
+    gr_write(xd, 0xc2, 0x10);
+    gr_write(xd, 0xc3, 0x00);
+    s->vram[0x150000] = 0x00;
+    s->vram[0x150001] = 0xf8;
+    gr_write(xd, 0xb0, NM_OVERLAY_ENABLE | NM_OVERLAY_RGB);
+    gr_write(xd, 0xb7, 0x0a); /* word address 0xa8000 -> 0x150000 */
+    gr_write(xd, 0xb8, 0x80);
+    gr_write(xd, 0xb9, 0x00);
+    s->hdisp         = 1024; /* the GR writes recalculate timings */
+    s->x_add         = 0;
+    s->displine      = 10;
+    s->overlay_latch = s->overlay;
+    CHECK(s->overlay_latch.addr == 0x150000u);
+    memset(mock_monitor.target_buffer->line[10], 0x77, 16 * sizeof(uint32_t));
+    neomagic_overlay_draw(s, 10);
+    CHECK(mock_monitor.target_buffer->line[10][0] == 0xff0000u);
+    s->vram[0x1ffffe]       = 0x1f;
+    s->vram[0x1fffff]       = 0x00;
+    s->overlay_latch.addr   = 0x1ffffeu;
+    memset(mock_monitor.target_buffer->line[10], 0x11, 16 * sizeof(uint32_t));
+    neomagic_overlay_draw(s, 10);
+    CHECK(mock_monitor.target_buffer->line[10][0] == 0x0000ffu);
+    CHECK(mock_monitor.target_buffer->line[10][1] == 0x11111111u);
+    gr_write(xd, 0xb0, NM_OVERLAY_ENABLE);
+    s->overlay_latch.addr = 0x1ffffeu;
+    memset(mock_monitor.target_buffer->line[10], 0x22, 16 * sizeof(uint32_t));
+    neomagic_overlay_draw(s, 10);
+    CHECK(mock_monitor.target_buffer->line[10][0] == 0x22222222u);
+    gr_write(xd, 0xb0, 0x00);
+
+    /* Blitter (NM2093 command format): fills at 0x11fffe, 0x120000 (rejected on the NM2093) and
+     * 0x1ffffe are performed; 0x200000 folds to 0 by the decode mask [I]. */
+    memset(&s->vram[0x000000], 0, 4);
+    mmio_writel_off(xd, NM_BLT_CONTROL, 0x700c0208u);
+    mmio_writel_off(xd, NM_BLT_FG, 0x00001234);
+    mmio_writel_off(xd, NM_BLT_PITCH, 0x00040000u);
+    mmio_writel_off(xd, NM_BLT_EXTENT, 0x00010001u);
+    mmio_writel_off(xd, NM_BLT_DST, 0x0011fffeu);
+    CHECK(s->vram[0x11fffe] == 0x34 && s->vram[0x11ffff] == 0x12);
+    mmio_writel_off(xd, NM_BLT_DST, 0x00120000u);
+    CHECK(s->vram[0x120000] == 0x34 && s->vram[0x120001] == 0x12);
+    clear_changed(s, xd->vram_alloc);
+    mmio_writel_off(xd, NM_BLT_DST, 0x001ffffeu);
+    CHECK(s->vram[0x1ffffe] == 0x34 && s->vram[0x1fffff] == 0x12 && s->changedvram[0x1ff] == 2);
+    mmio_writel_off(xd, NM_BLT_DST, 0x00200000u);
+    CHECK(s->vram[0x000000] == 0x34 && s->vram[0x000001] == 0x12);
+
+    neomagic_close(xd);
+}
+
 int
 main(void)
 {
@@ -1543,6 +1887,8 @@ main(void)
     test_group6_blitter(nm22, nm20);
     test_group7_pci_and_isolation(nm22);
     test_group8_b5_registers_and_device(nm22, nm20);
+    test_group9_nm2160(nm20);
+    test_group10_nm2160_addressing();
 
     neomagic_close(nm20);
     neomagic_close(nm22);

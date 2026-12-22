@@ -210,6 +210,7 @@ video_cards[] = {
     { .device = &mach64ragexl_pci_device,                       .flags = VIDEO_FLAG_TYPE_SEC       },
     { .device = &bochs_svga_device,                             .flags = VIDEO_FLAG_TYPE_NONE      },
     { .device = &neomagic_nm2093_device,                        .flags = VIDEO_FLAG_TYPE_NONE      },
+    { .device = &neomagic_nm2160_device,                        .flags = VIDEO_FLAG_TYPE_NONE      },
     { .device = &neomagic_nm2200_device,                        .flags = VIDEO_FLAG_TYPE_NONE      },
     { .device = &chips_69000_device,                            .flags = VIDEO_FLAG_TYPE_NONE      },
     { .device = &gd5430_pci_device,                             .flags = VIDEO_FLAG_TYPE_NONE      },
