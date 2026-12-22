@@ -64,6 +64,9 @@ uint32_t *eal_w;
 int nmi_enable = 1;
 
 int alt_access;
+/* Counts entries into the PIIX4's Alternate Access Mode: each entry starts
+   the shadow read sequences of the PIT, PIC and DMA controller again. */
+int alt_access_gen;
 int cpl_override = 0;
 /* The kinds of cpl_override access (CPL_OVERRIDE_*) whose writes skip the
    CR0.WP test, as every such write did before; set per processor by

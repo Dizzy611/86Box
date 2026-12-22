@@ -78,6 +78,8 @@ typedef struct PIT {
     ctr_t counters[NUM_COUNTERS];
 
     uint8_t ctrl;
+    uint8_t alt_seq; /* the next of the seven shadow reads of 40h */
+    int     alt_gen; /* the Alternate Access Mode entry alt_seq belongs to */
 
     uint64_t   pit_const;
 

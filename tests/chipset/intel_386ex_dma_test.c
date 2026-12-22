@@ -301,6 +301,8 @@ double      cpu_busspeed = 8000000.0;
 int         is286        = 1;
 int         is_nec       = 0;
 int         machine      = 0;
+/* The PIIX4 Alternate Access Mode state dma.c now reads; no PIIX4 here. */
+int         alt_access, alt_access_gen;
 const machine_t machines[1];
 
 int machine_at_wd76c10_init(const machine_t *model) { (void) model; return 0; }

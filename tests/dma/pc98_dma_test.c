@@ -10,6 +10,8 @@ enum { precise = 0 };
 #endif
 
 int         machine, is_nec, is386, is286 = 1;
+/* The PIIX4 Alternate Access Mode state dma.c now reads; neither test has a PIIX4. */
+int         alt_access, alt_access_gen;
 cpu_state_t cpu_state;
 double      cpu_busspeed;
 int

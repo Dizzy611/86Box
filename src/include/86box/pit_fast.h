@@ -69,6 +69,8 @@ typedef struct pitf_t {
     ctrf_t counters[NUM_COUNTERS];
 
     uint8_t ctrl;
+    uint8_t alt_seq; /* as in pit_t */
+    int     alt_gen;
 
     void *dev_priv;
 } pitf_t;
