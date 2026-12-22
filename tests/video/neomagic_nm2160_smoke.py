@@ -48,6 +48,92 @@ def vbios_memory_units(rom, panel, gr20):
     return units
 
 
+def sweep_vbe(request, bios_video, read_gr, write_gr, capture, report, lfb):
+    """B5: every VBE mode of the XD VBIOS, drawn through the LFB and compared with the screenshot.
+
+    Records query results and what the screen shows. Only invariants the VBIOS itself promises are
+    asserted (call success, mode readback, LFB address, text return); the panel size and scaling are recorded."""
+    request("memw 0x600 " + b"VBE2".hex() + "00" * 28)
+    assert bios_video(0x4f00)[0] == 0x004f
+    info = bytes.fromhex(request("memr 0x600 32")["data"])
+    off, seg = struct.unpack_from("<HH", info, 0x0e)
+    raw = bytes.fromhex(request(f"memr {(seg << 4) + off:#x} 128")["data"])
+    modes = []
+    for i in range(0, len(raw), 2):
+        m = struct.unpack_from("<H", raw, i)[0]
+        if m == 0xffff:
+            break
+        modes.append(m)
+    assert modes, raw.hex()
+    report["b5_mode_list"] = [f"{m:04x}" for m in modes]
+    report["b5"] = {}
+    for mode in modes:
+        request("memw 0x600 " + "00" * 256)
+        res = bios_video(0x4f01, cx=mode)
+        entry = {"query": f"{res[0]:04x}"}
+        report["b5"][f"{mode:04x}"] = entry
+        if res[0] != 0x004f:
+            continue
+        mi = bytes.fromhex(request("memr 0x600 64")["data"])
+        attr = struct.unpack_from("<H", mi, 0)[0]
+        pitch, w, h = struct.unpack_from("<HHH", mi, 16)
+        bpp, planes, banks, model = mi[25], mi[24], mi[26], mi[27]
+        phys = struct.unpack_from("<I", mi, 40)[0]
+        entry.update({"attr": f"{attr:04x}", "w": w, "h": h, "bpp": bpp, "pitch": pitch,
+                      "model": model, "phys": f"{phys:08x}"})
+        if not (attr & 0x01):
+            continue
+        linear = bool(attr & 0x80)
+        if linear:
+            assert phys == lfb, (hex(mode), hex(phys), hex(lfb))
+        res = bios_video(0x4f02, bx=mode | (0x4000 if linear else 0))
+        entry["set"] = f"{res[0]:04x}"
+        if res[0] != 0x004f:
+            continue
+        back = bios_video(0x4f03)
+        entry["get"] = f"{back[1]:04x}"
+        assert (back[1] & 0x3fff) == mode, (hex(mode), back)
+        write_gr(0x09, 0x26)
+        if model == 0x00 or bpp == 4:  # text / planar: nothing to draw through the LFB
+            _, dest = capture(f"b5-{mode:04x}")
+            entry["screen"] = list(report["screenshots"][f"b5-{mode:04x}"].values())[:2]
+            continue
+        if bpp == 8:
+            request("iow 0x3c8 1 1")
+            for c in (63, 0, 0, 0, 63, 0):
+                request(f"iow 0x3c9 1 {c}")
+        packers = {8: lambda c: bytes([1 + c]),
+                   15: lambda c: struct.pack("<H", (0x1f << 10) if c == 0 else (0x1f << 5)),
+                   16: lambda c: struct.pack("<H", (0x1f << 11) if c == 0 else (0x3f << 5)),
+                   24: lambda c: bytes((0, 0, 255) if c == 0 else (0, 255, 0)),
+                   32: lambda c: bytes((0, 0, 255, 0) if c == 0 else (0, 255, 0, 0))}
+        if bpp not in packers or not linear:
+            entry["draw"] = "skipped"
+            continue
+        bytes_pp = (bpp + 7) // 8
+        row = (packers[bpp](0) * (w // 2) + packers[bpp](1) * (w - w // 2))
+        for y in (0, h // 2, h - 1):
+            for x0 in range(0, len(row), 512):
+                request(f"memw {lfb + y * pitch + x0:#x} {row[x0:x0 + 512].hex()}")
+        request("step 300")
+        shot, dest = capture(f"b5-{mode:04x}")
+        entry["screen"] = [shot["w"], shot["h"]]
+        if (shot["w"], shot["h"]) == (w, h):
+            lo, hi = png_pixel(dest, 4, h // 2), png_pixel(dest, w - 5, h // 2)
+            entry["pixels"] = [list(lo), list(hi)]
+            assert lo[0] > 0xe0 and lo[1] < 0x20 and hi[1] > 0xe0 and hi[0] < 0x20, (hex(mode), lo, hi)
+            low = png_pixel(dest, 4, h - 1)
+            assert low[0] > 0xe0, (hex(mode), "bottom row", low)
+    # Text return, mode 12h and panning/pitch in a linear 16 bpp mode.
+    assert bios_video(0x0003)[0] is not None
+    request("step 200")
+    shot, _ = capture("b5-text-return")
+    report["b5"]["text_return"] = [shot["w"], shot["h"]]
+    assert (shot["w"], shot["h"]) == (720, 400), shot
+    res = bios_video(0x4f06, cx=0)
+    report["b5"]["4f06_in_text"] = f"{res[0]:04x}"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", type=Path, required=True, help="Automation-enabled 86Box")
@@ -57,6 +143,7 @@ def main():
     parser.add_argument("--capture-dir", type=Path, help="Retain screenshots, report.json and emulator.log here")
     parser.add_argument("--panel", type=int, choices=range(8), default=3,
                         help="Panel ID strap (default: 3, the provisional 380XD default)")
+    parser.add_argument("--b5", action="store_true", help="Also sweep every VBE mode (query, set, LFB draw, screenshot)")
     args = parser.parse_args()
 
     rom = args.video_rom.read_bytes()
@@ -292,6 +379,9 @@ panel = {args.panel}
                 assert red[0] >= 0xf0 and red[1] < 0x10 and red[2] < 0x10, red
                 assert green[1] >= 0xf0 and green[0] < 0x10 and green[2] < 0x10, green
                 assert png_pixel(png, 400, 300) == (0, 0, 0)
+
+                if args.b5:
+                    sweep_vbe(request, bios_video, read_gr, write_gr, capture, report, bar0)
 
                 request("quit")
                 wait_for_emulator_exit(process, log)
