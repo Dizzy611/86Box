@@ -44,6 +44,7 @@
 #include <86box/flash.h>
 #include <86box/spd.h>
 #include <86box/timer.h>
+#include <86box/pit.h>
 #include <86box/nvr.h>
 #include <86box/acpi.h>
 #include <86box/sio.h>
@@ -56,6 +57,7 @@
 #include <86box/plat_unused.h>
 #include "cpu.h"
 #include <86box/machine.h>
+#include <86box/l2_diag.h>
 
 #ifdef ENABLE_TP380Z_LOG
 int tp380z_do_log = ENABLE_TP380Z_LOG;
@@ -202,6 +204,15 @@ tp380z_eeprom_init(tp380z_ec_t *ec)
     snprintf(ec->path, sizeof(ec->path), "%s.eeprom", machine_get_nvr_name_ex(machine));
     memset(ec->eeprom, 0x00, sizeof(ec->eeprom));
     ec->eeprom[0x50] = 0x03;
+    /* [B] The startup sequence is the four bytes at 48h: E000:2786 reads
+       them with INT 15h D202h BX=24h CX=4, whose BX counts 16-bit words.
+       E000:2FBF makes 00h/01h a diskette (DH=80h) and any other byte a
+       drive number (80h hard disk, 7Fh end). Zeros give A: four times and
+       no hard disk. A first byte of 7Fh makes E000:27B5 use the BIOS's own
+       list: A:, 80h, 7Dh, 80h. [I] A new image asks for that list; what a
+       factory part holds has not been read. 48h-4Fh is under the CRC at
+       0Eh, which POST computes because of 50h. */
+    ec->eeprom[0x48] = 0x7f;
     /* INT 15h D204h BL=3 only verifies this CRC (same polynomial and start
        value), over 02h-0Dh and 52h-7Fh, stored low byte first. This is its
        value for those bytes all zero. */
@@ -252,7 +263,15 @@ tp380z_ec_transfer(void *priv)
     if (regs[0x01] & 0x20)
         target = (target >> 1) | (target << 7);
 
-    if (protocol < 2 || protocol > 10) {
+    if (protocol == 0x0b) {
+        /* [B] The SMM handler's block read (command 04h, EC[50]=0Bh, SMM
+           B000:F4EE) returns early on any error status, leaving its byte
+           count local uninitialised. E8DC then copies count/2 bytes into an
+           8-byte buffer and the overflow overwrites a return address (#GP
+           in SMM, hang). [I] No device is known. Complete with an empty
+           block so the handler survives. */
+        regs[0x74] = 0;
+    } else if (protocol < 2 || protocol > 10) {
         error = 0x19;
     } else if (!channel && target == 0x57 && ec->path[0]) {
         const uint8_t offset = regs[0x53];
@@ -513,6 +532,15 @@ tp380z_asic_reset(void *priv)
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
        BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
     dev->ec.regs[0x36] = 0x04;
+    /* [B] E000:0D59 (POST error 192) clears CMOS 63h bit 3, polls EC[35] bit 2
+       up to 64K times, then needs EC[34] bit 4 set and EC[35] bit 4 clear.
+       H8 9C76..9CC0 sets FAB0 (EC[34]) bit 4 and FAB1 (EC[35]) bit 2 after a
+       16-bit reading at FDF2 passes its range checks (4B0h, B54h, 2EE0h),
+       and 9D9A sets FAB1 bit 4 on failure. [I] The reading looks like a
+       voltage in mV; its source is unidentified. Model a passing result.
+       The DSDT does not use these bits. */
+    dev->ec.regs[0x34] = 0x10;
+    dev->ec.regs[0x35] = 0x04;
 
     dev->i2cb_index = 0;
     dev->aci        = 0;
@@ -523,6 +551,22 @@ tp380z_asic_reset(void *priv)
        not been read. */
     dev->regs[0x04] = 0x08;
     tp380z_asic_set_page(dev);
+
+    /* [B] E000:477A, via F000:0C6A (R:7802): the POST SMI self-test and later
+       software SMIs take their command port from CMOS 7Eh (low) and 7Fh (high)
+       and write 5380h to it, expecting the SMM handler to clear AH. A blank
+       NVRAM leaves port 0000h, no SMI happens and POST reports error 191.
+       [I] 00B2h, the APM command port the first SMI already uses. Only a
+       blank pair is seeded; a saved NVRAM is left alone. The value a real
+       unit holds has not been read. */
+    outb(0x70, 0x7e);
+    if (inb(0x71) == 0x00) {
+        outb(0x70, 0x7f);
+        if (inb(0x71) == 0x00) {
+            outb(0x70, 0x7e);
+            outb(0x71, 0xb2);
+        }
+    }
 }
 
 static void *
@@ -597,6 +641,18 @@ machine_at_tp380z_init(const machine_t *model)
         return ret;
 
     machine_at_common_init(model);
+
+    /* [I] The BIOS self-tests the processor module's 256 KB L2 through the
+       BBL_CR MSRs (error 127 without it). No cache is modelled. */
+    l2_diag_set_size(256 * 1024);
+
+    /* [B] The speed calibration at E000:CF7A rewrites counter 2's mode word
+       (B8h, no count) before each read of port 42h and waits for the count to
+       move by 500. [I] The PIIX4 timer must keep counting over such a mode
+       word, since the unmodified BIOS runs on the laptop; every 86Box timer
+       model stops instead, so this board asks for the PIIX4 behaviour. Only the
+       fast PIT (the default here) honours it; pit_mode = 0 hangs in POST. */
+    pit_mode_word_keeps_count = 1;
 
     /* [X]/[B] Bus 0 topology: 00.0 440BX no-AGP, 02.0/.1 CardBus (A/B),
        03.0 NM2200 (A), 06.0..3 PIIX4E (A--D). */

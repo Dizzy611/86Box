@@ -137,6 +137,11 @@ extern uint64_t RTCCONST;
 
 extern int refresh_at_enable;
 
+/* Set by a board whose timer keeps counting when a mode word arrives with no
+   new count. Off by default; machine_init_ex() clears it before each machine
+   starts. Only the fast PIT honours it. */
+extern int pit_mode_word_keeps_count;
+
 extern void pit_device_reset(pit_t *dev);
 
 extern void pit_change_pas16_consts(double prescale);

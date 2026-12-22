@@ -28,6 +28,7 @@
 
 #define HAVE_STDARG_H
 #include <86box/86box.h>
+#include <86box/l2_diag.h>
 #include "cpu.h"
 #include "x86.h"
 #include "x87_sf.h"
@@ -754,6 +755,9 @@ cpu_set(void)
 {
     if (cpu_f == NULL)
         return;
+
+    /* A board opts in again from its own init, after this. */
+    l2_diag_set_size(0);
 
     fpu_irq = machine_has_bus(machine, MACHINE_BUS_CBUS) ? 8 : 13;
 
@@ -5108,6 +5112,7 @@ pentium_invalid_wrmsr:
                 /* BBL_CR_TRIG - L2 Cache Trigger Register */
                 case 0x11a:
                     msr.bbl_cr_trig = EAX | ((uint64_t) EDX << 32);
+                    l2_diag_trigger(msr.bbl_cr_ctl, &msr.bbl_cr_addr, msr.bbl_cr_dx);
                     break;
                 /* BBL_CR_BUSY - L2 Cache Busy Register */
                 case 0x11b:

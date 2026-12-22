@@ -24,3 +24,16 @@ if(BUILD_TESTING)
         gtest_discover_tests(${target})
     endforeach()
 endif()
+
+# The P6 L2 diagnostic stand-in, on its own.
+if(BUILD_TESTING)
+    add_executable(l2_diag_tests
+        l2_diag_test.c
+        ../../src/cpu/l2_diag.c
+    )
+    target_include_directories(l2_diag_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME Cpu.L2Diag COMMAND l2_diag_tests)
+endif()

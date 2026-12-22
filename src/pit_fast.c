@@ -63,6 +63,8 @@ pit_fast_log(const char *fmt, ...)
 #    define pit_fast_log(fmt, ...)
 #endif
 
+int pit_mode_word_keeps_count = 0;
+
 /* The recompiler only advances the TSC at the end of a block, so bring it
    up to date with the cycles spent so far before the counters are looked at.
    Otherwise a count latched right after being loaded reads back unchanged,
@@ -502,7 +504,8 @@ pitf_write(uint16_t addr, uint8_t val, void *priv)
                         pitf_ctr_set_out(ctr, 0, dev);
                     else
                         pitf_ctr_set_out(ctr, 1, dev);
-                    ctr->disabled = 1;
+                    if (!pit_mode_word_keeps_count)
+                        ctr->disabled = 1;
 
                     pit_fast_log("PIT %i: M = %i, RM/WM = %i, Out = %i\n", t, ctr->m, ctr->rm, ctr->out);
                 }

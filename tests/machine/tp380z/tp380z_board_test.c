@@ -149,6 +149,18 @@ void pci_register_bus_slot(int bus, int card, int type, int inta, int intb, int 
 FILE *nvr_fopen(char *str, char *mode) { (void) str; (void) mode; errno = ENOENT; return NULL; }
 void flushmmucache(void) { flushmmucache_calls++; }
 
+/* CMOS through 70h/71h, for the SMI-port seed in tp380z_asic_reset(). */
+static uint8_t stub_cmos[128];
+static uint8_t stub_cmos_index;
+void outb(uint16_t port, uint8_t val)
+{
+    if (port == 0x70)
+        stub_cmos_index = val & 0x7f;
+    else if (port == 0x71)
+        stub_cmos[stub_cmos_index] = val;
+}
+uint8_t inb(uint16_t port) { return (port == 0x71) ? stub_cmos[stub_cmos_index] : 0xff; }
+
 void mem_mapping_disable(mem_mapping_t *map) { map->enable = 0; }
 void mem_mapping_set_addr(mem_mapping_t *map, uint32_t base, uint32_t size) { map->base = base; map->size = size; }
 void mem_mapping_set_exec(mem_mapping_t *map, uint8_t *exec) { map->exec = exec; }
@@ -465,6 +477,28 @@ test_ec(void)
     tp380z_asic_reset(io_priv);
     CHECK(!timer_is_enabled(ec_timer) && !timer_is_enabled(&ec->smbus_timer), "reset cancels both timers");
     CHECK(ec_rb(0x66, ec_priv) == 0 && ec_read(0x50) == 0, "reset drops pending input and transfer");
+
+    /* Board seeds that let IGET30WW finish POST and boot (ledger Z26, Z27, Z29, Z30). */
+    CHECK(stub_cmos[0x7e] == 0xb2 && stub_cmos[0x7f] == 0x00, "blank CMOS gets SMI command port 00B2h");
+    stub_cmos[0x7e] = 0x34;
+    stub_cmos[0x7f] = 0x12;
+    tp380z_asic_reset(io_priv);
+    CHECK(stub_cmos[0x7e] == 0x34 && stub_cmos[0x7f] == 0x12, "saved SMI command port is kept");
+    stub_cmos[0x7e] = 0x00;
+    stub_cmos[0x7f] = 0x80;
+    tp380z_asic_reset(io_priv);
+    CHECK(stub_cmos[0x7e] == 0x00 && stub_cmos[0x7f] == 0x80, "half-set SMI command port is kept");
+    CHECK(ec_read(0x34) == 0x10 && ec_read(0x35) == 0x04, "error 192 handshake reads as passed");
+    ec_write(0x74, 0x55);
+    ec_write(0x50, 0x0b);
+    ec_complete();
+    CHECK(ec_read(0x51) == 0x80 && ec_read(0x74) == 0, "block read completes with an empty block");
+    ec_write(0x3a, 0);
+    ec_write(0x52, 0x57);
+    ec_write(0x53, 0x48);
+    ec_write(0x50, 7);
+    ec_complete();
+    CHECK(ec_read(0x51) == 0x80 && ec_read(0x54) == 0x7f, "new EEPROM startup list selects the BIOS default");
     mem_size = 32768;
 }
 

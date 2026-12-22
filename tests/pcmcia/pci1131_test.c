@@ -32,6 +32,10 @@
 
 extern const device_t pcic_pci1131_device;
 
+/* The suite runs once per model. */
+static const device_t *model;
+static int             is_1250;
+
 static int checks, failures;
 #define CHECK(c, ...)                                     \
     do {                                                  \
@@ -351,12 +355,12 @@ static void
 test_config_space(void)
 {
     for (int f = 0; f < 2; f++) {
-        CHECK(cfg(f, 0) == 0x4c && cfg(f, 1) == 0x10 && cfg(f, 2) == 0x15 && cfg(f, 3) == 0xac, "fn %d: 104Ch:AC15h", f);
-        CHECK(cfg(f, 8) == 0x00 && cfg(f, 9) == 0x00 && cfg(f, 0x0a) == 0x07 && cfg(f, 0x0b) == 0x06, "fn %d: class 060700h", f);
+        CHECK(cfgl(f, 0) == (is_1250 ? 0xac16104c : 0xac15104c), "fn %d: ID (%08X)", f, cfgl(f, 0));
+        CHECK(cfg(f, 8) == (is_1250 ? 0x02 : 0x00) && cfg(f, 9) == 0x00 && cfg(f, 0x0a) == 0x07 && cfg(f, 0x0b) == 0x06, "fn %d: class 060700h", f);
         CHECK(cfg(f, 0x0e) == 0x82, "fn %d: header type 82h (%02X)", f, cfg(f, 0x0e));
         CHECK(cfg(f, 0x3d) == f + 1, "fn %d: interrupt pin", f);
         CHECK(cfg(f, 0x3c) == 0xff, "fn %d: interrupt line resets to FFh", f);
-        CHECK(cfg(f, 0x06) == 0x00 && cfg(f, 0x07) == 0x02, "fn %d: status 0200h", f);
+        CHECK(cfg(f, 0x06) == (is_1250 ? 0x10 : 0x00) && cfg(f, 0x07) == 0x02, "fn %d: status", f);
         CHECK(cfgl(f, 0x3c) >> 16 == 0x0340, "fn %d: bridge control 0340h (%04X)", f, cfgl(f, 0x3c) >> 16);
     }
     CHECK(cfg(2, 0) == 0xff, "no function 2");
@@ -383,7 +387,10 @@ test_config_space(void)
     CHECK(reg(2, 0x00) == 0xff, "no socket C");
     CHECK(reg(0, 0x1f) == 0x00, "no chip information register");
 
-    CHECK((cfgl(0, 0x80) & 0xffff) == 0x1020, "system control resets with bit 5 set (%08X)", cfgl(0, 0x80));
+    CHECK(cfg(0, 0x80) & 0x20, "system control resets with bit 5 set (%08X)", cfgl(0, 0x80));
+    if (is_1250)
+        return;
+    CHECK((cfgl(0, 0x80) & 0xffff) == 0x1020, "1131 system control (%08X)", cfgl(0, 0x80));
     CHECK(cfg(0, 0x92) == 0x70, "device control 70h");
     setcfgl(0, 0x88, 0xffffffff);
     setcfgl(0, 0x40, 0x12345678);
@@ -533,7 +540,7 @@ test_cardbus(void)
     memset(pin_up, 0, sizeof(pin_up));
     cardbus_card_irq(0, 1);
     CHECK(memrl(BAR0 + 0x08) & 0x40, "present state shows CINT#");
-    CHECK(!pin_up[0], "card control still off");
+    CHECK(pin_up[0] == is_1250, "INTA# with card control clear: only on the 1250A");
     setcfg(0, 0x91, 0x30);
     CHECK(pin_up[0] && !pin_up[1], "CINT# on INTA# with 91h bits 5 and 4");
     cardbus_card_irq(0, 0);
@@ -839,7 +846,7 @@ test_windows(void *dev)
     /* A reset closes every window. */
     setcfgl(0, 0x1c, 0x08200000);
     setcfgl(0, 0x20, 0x08200000);
-    pcic_pci1131_device.reset(dev);
+    model->reset(dev);
     CHECK(port_handlers(0x1000) == 0 && mem_hits(0x08200000) == 0, "reset: all windows closed");
     CHECK(cfgl(0, 0x2c) == 0 && cfgl(0, 0x1c) == 0, "and their registers zero");
 }
@@ -941,7 +948,7 @@ test_interrupts(void)
     /* Event register, unmasked, to INTA# only with card control enabling it. */
     memwl(BAR0 + 0x04, 0x06);
     memwl(BAR0 + 0x0c, 0x02);
-    CHECK(!pin_up[0], "masked in, but card control has PCI interrupts off");
+    CHECK(pin_up[0] == is_1250, "card control clear: INTA# only on the 1250A");
     setcfg(0, 0x91, 0x20 | 0x08);
     CHECK(pin_up[0] && !pin_up[1], "CSC to INTA# once 91h bits 5 and 3 are set");
     CHECK(cfg(0, 0x91) & 0x01, "interrupt flag set");
@@ -967,6 +974,59 @@ test_interrupts(void)
     CHECK(!pin_up[1], "INTB# down after read");
     setcfg(1, 0x91, 0x00);
     memwl(BAR1 + 0x00, 0x0f);
+}
+
+/* Cards pulled while decoding, with status interrupts pending, and put back. */
+static void
+test_eject_in_use(void)
+{
+    cb_card.voltages = CARDBUS_3V;
+    setcfgl(0, 0x10, BAR0);   /* the reset before this cleared it */
+    setcfg(0, 0x04, 0x03);
+    for (int n = 0; n < 3; n++) {
+        cardbus_insert(0, &cb_card);
+        memwl(BAR0 + 0x10, 0x30);
+        setcfg(0, 0x3e, 0x00);
+        setcfg(0, 0x04, 0x03);
+        setcfgl(0, 0x2c, 0x1000);
+        setcfgl(0, 0x30, 0x10fc);
+        CHECK(cbcfg(0, 0) == 0x4c && io_hits(0x1000) == 1, "round %d: live and forwarding", n);
+        cardbus_card_irq(0, 1);
+        cardbus_insert(0, NULL);
+        CHECK(cbcfg(0, 0) == 0xff && io_hits(0x1000) == 0, "round %d: gone", n);
+        CHECK(!(memrl(BAR0 + 0x08) & 0x40), "round %d: CINT# gone with it", n);
+        memwl(BAR0 + 0x00, 0x0f);
+    }
+    setcfgl(0, 0x2c, 0);
+    setcfgl(0, 0x30, 0);
+}
+
+static void
+run_suite(const device_t *d)
+{
+    void *dev;
+
+    model   = d;
+    is_1250 = d != &pcic_pci1131_device;
+    n_cb = cb_slots_made = buses_made = cb_resets = 0;
+    memset(bus_number, 0, sizeof(bus_number));
+    memset(cb_cfg, 0, sizeof(cb_cfg));
+    memset(pin_up, 0, sizeof(pin_up));
+    memset(irq_up, 0, sizeof(irq_up));
+    pcmcia_insert(1, NULL);
+    dev = device_add(model);
+    test_config_space();
+    test_exca_alias();
+    test_card_detect_control();
+    test_page_register();
+    test_socket_registers();
+    test_interrupts();
+    test_cardbus();
+    test_windows(dev);
+    test_eject_in_use();
+    model->close(dev);
+    CHECK(!pcmcia_controller_present(), "closed");
+    CHECK(inb(LEGACY) == 0xff, "and its legacy ports gone");
 }
 
 /* The 1250A variant: what differs from the 1131.  Values are the PCI1251B
@@ -1041,21 +1101,8 @@ test_pci1250a(void)
 int
 main(void)
 {
-    void *dev;
-
-    pcmcia_insert(1, NULL);
-    dev = device_add(&pcic_pci1131_device);
-    test_config_space();
-    test_exca_alias();
-    test_card_detect_control();
-    test_page_register();
-    test_socket_registers();
-    test_interrupts();
-    test_cardbus();
-    test_windows(dev);
-    pcic_pci1131_device.close(dev);
-    CHECK(!pcmcia_controller_present(), "closed");
-    CHECK(inb(LEGACY) == 0xff, "and its legacy ports gone");
+    run_suite(&pcic_pci1131_device);
+    run_suite(&pcic_pci1250a_device);
     test_pci1250a();
 
     printf("%d checks, %d failures\n", checks, failures);

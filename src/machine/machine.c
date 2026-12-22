@@ -113,6 +113,8 @@ machine_init_ex(int m)
 
         xtce_isa_base = 0;
 
+        pit_mode_word_keeps_count = 0;
+
         standalone_gameport_type = NULL;
         gameport_instance_id     = 0;
 
