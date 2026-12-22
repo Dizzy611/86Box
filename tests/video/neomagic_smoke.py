@@ -89,10 +89,22 @@ def wait_for_emulator_exit(process, log):
         raise RuntimeError(f"Emulator exited with status {returncode}:\n{log.read()}")
 
 
+# IBM ThinkPad 380D BIOS CMOS from a configured machine (boot from the floppy/disk, no errors).
+TP380D_CMOS = bytes.fromhex(
+    "14ff43ff07ff0516122626027f8000004000f000038002ffff7f00000046f1ff0210c90111003400bb77770000040936ffff2000f000000400000000000000005c88000100030004000bf04000ffffff000650280c00f0140c00f03c1400ffffff0006000000000196803106fff000000000000000000002f00a02fe4953b200")
+TP380D_CMOS2 = bytes.fromhex(
+    "0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010c904080c100f000000000000000000")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--emulator", type=Path, required=True, help="Automation-enabled 86Box")
-    parser.add_argument("--system-roms", type=Path, required=True, help="86Box ROM root including zappa")
+    parser.add_argument("--system-roms", type=Path, required=True,
+                        help="86Box ROM root including the machine's BIOS (zappa, or machines/tp380d)")
+    parser.add_argument("--machine", choices=("auto", "zappa", "tp380d"), default="auto",
+                        help="Host machine. The NM2093 is onboard-only, so it needs a machine that attaches it "
+                             "(tp380d); zappa uses the standalone PCI card of older trees. auto picks tp380d when "
+                             "its BIOS is in --system-roms")
     parser.add_argument("--video-rom", type=Path, required=True, help="NM2093 option ROM")
     parser.add_argument("--video-bios", choices=("380d", "cfm31"), default="380d",
                         help="VBIOS selection and filename (default: 380d)")
@@ -157,6 +169,10 @@ def main():
                                                    "vram32-zero-source-bounds", "vram32-zero-overlap"), default="control",
                         help="Invalid command to test after the successful fills")
     args = parser.parse_args()
+    machine = args.machine
+    if machine == "auto":
+        machine = "tp380d" if (args.system_roms / "machines/tp380d").is_dir() else "zappa"
+    onboard = machine == "tp380d"
     rom = args.video_rom.read_bytes()
     if len(rom) != 0xa000 or rom[:2] != b"\x55\xaa":
         raise ValueError("Expected the supplied 40 KiB NM2093 option ROM")
@@ -174,10 +190,28 @@ def main():
                         "-o", str(boot)], check=True)
         with boot.open("ab") as image:
             image.truncate(1440 * 1024)
-        (root / "86box.cfg").write_text("""[General]
-confirm_exit = 0
-vid_renderer = qt_software
-[Machine]
+        if onboard:
+            # A blank NVRAM makes the IBM BIOS stop at its "00161 / 00163" CMOS error boxes and never boot
+            # the floppy. Seed a configured 128-byte CMOS (and the second bank) so POST goes straight to boot.
+            (root / "nvr").mkdir()
+            (root / "nvr" / "tp380d.nvr").write_bytes(TP380D_CMOS)
+            (root / "nvr" / "tp380d_cmos2.nvr").write_bytes(TP380D_CMOS2)
+            host = """[Machine]
+machine = tp380d
+cpu_family = pentium_tillamook
+cpu_multi = 2.5
+cpu_speed = 150000000
+cpu_use_dynarec = 1
+fpu_type = internal
+mem_size = 16384
+[Video]
+gfxcard = internal
+[Input devices]
+keyboard_type = keyboard_ps2
+mouse_type = trackpoint
+"""
+        else:
+            host = """[Machine]
 machine = zappa
 cpu_family = pentium_p54c
 cpu_multi = 2
@@ -187,14 +221,23 @@ fpu_type = internal
 mem_size = 32768
 [Video]
 gfxcard = neomagic_nm2093
-[Floppy and CD-ROM drives]
+"""
+        (root / "86box.cfg").write_text("""[General]
+confirm_exit = 0
+vid_renderer = qt_software
+""" + host + """[Floppy and CD-ROM drives]
 fdd_01_type = 35_2hd
 fdd_01_fn = vga.img
 fdd_02_type = none
 """)
-        if not args.default_video_bios or args.panel is not None:
+        if onboard or not args.default_video_bios or args.panel is not None:
             with (root / "86box.cfg").open("a") as config:
-                config.write("\n[NeoMagic MagicGraph 128ZV #1]\n")
+                config.write("\n[NeoMagic MagicGraph 128ZV (On-Board)]\n" if onboard
+                             else "\n[NeoMagic MagicGraph 128ZV #1]\n")
+                if onboard:
+                    # The checks below read an EDID and sense a colour monitor; the onboard chip defaults
+                    # to no external monitor on the DDC bus.
+                    config.write("ddc_monitor = 1\n")
                 if not args.default_video_bios:
                     config.write(f"bios = {args.video_bios}\n")
                 if args.panel is not None:
@@ -229,15 +272,18 @@ fdd_02_type = none
                     return result
 
                 request("step 3000")
-                status = request("status")
-                assert status["bios_mode"] == 3 and status["frames"] > 0, status
-                text = request("text")
-                assert text["cols"] == 80 and text["rows"] >= 25, text
-                assert b"AMIBIOS" in bytes.fromhex("".join(text["chars"])), text
-                assert request("memr 0x40 4")["data"][4:] == "00c0"
+                if not onboard:
+                    # The Zappa's AMI POST. The 380D's IBM BIOS shows other text; the boot program's
+                    # stage mailbox below is the BIOS-independent handshake.
+                    status = request("status")
+                    assert status["bios_mode"] == 3 and status["frames"] > 0, status
+                    text = request("text")
+                    assert text["cols"] == 80 and text["rows"] >= 25, text
+                    assert b"AMIBIOS" in bytes.fromhex("".join(text["chars"])), text
+                    assert request("memr 0x40 4")["data"][4:] == "00c0"
 
-                def wait_stage(stage):
-                    result = request(f"wait mem 20000 0x500 {stage:02x}")
+                def wait_stage(stage, timeout=20000):
+                    result = request(f"wait mem {timeout} 0x500 {stage:02x}")
                     if not result["matched"]:
                         raise AssertionError((stage, result, request("status"), request("info")))
 
@@ -246,13 +292,14 @@ fdd_02_type = none
                     shot = request(f"screenshot {path}")
                     return shot, png_pixel(path, shot["w"] // 2, shot["h"] // 2)
 
-                prompt = request("wait text 20000 Press <F1> for Setup")
-                assert prompt["matched"], prompt
-                request("step 1000")
-                request("key down 0x01")
-                request("step 100")
-                request("key up 0x01")
-                wait_stage(1)
+                if not onboard:
+                    prompt = request("wait text 20000 Press <F1> for Setup")
+                    assert prompt["matched"], prompt
+                    request("step 1000")
+                    request("key down 0x01")
+                    request("step 100")
+                    request("key up 0x01")
+                wait_stage(1, 120000 if onboard else 20000)
                 assert request("memr 0xb8000 2")["data"] == "411e"
                 text = request("text")
                 assert bytes.fromhex(text["chars"][0])[0] == ord("A")
@@ -654,13 +701,18 @@ fdd_02_type = none
                 assert request(f"pcir {pci} 0x10 4")["data"] == "0800c0ff"
                 request(f"pciw {pci} 0x10 000000d0")
                 assert request(f"pcir {pci} 0x10 4")["data"] == "080000d0"
-                request(f"pciw {pci} 0x30 ffffffff")
-                assert request(f"pcir {pci} 0x30 4")["data"] == "0100ffff"
-                request(f"pciw {pci} 0x30 010000d1")
-                assert request("memr 0xd1000000 16")["data"] == rom[:16].hex()
-                assert request("memr 0xd1009fff 2")["data"] == rom[-1:].hex() + "ff"
-                request(f"pciw {pci} 0x30 000000d1")
-                assert request("memr 0xd1000000 2")["data"] == "ffff"
+                if onboard:
+                    # The onboard chip has no expansion ROM BAR; its VBIOS is part of the system BIOS image.
+                    request(f"pciw {pci} 0x30 ffffffff")
+                    assert request(f"pcir {pci} 0x30 4")["data"] == "00000000"
+                else:
+                    request(f"pciw {pci} 0x30 ffffffff")
+                    assert request(f"pcir {pci} 0x30 4")["data"] == "0100ffff"
+                    request(f"pciw {pci} 0x30 010000d1")
+                    assert request("memr 0xd1000000 16")["data"] == rom[:16].hex()
+                    assert request("memr 0xd1009fff 2")["data"] == rom[-1:].hex() + "ff"
+                    request(f"pciw {pci} 0x30 000000d1")
+                    assert request("memr 0xd1000000 2")["data"] == "ffff"
 
                 def out(port, value):
                     request(f"iow {port} 2 {value}")
@@ -760,7 +812,7 @@ fdd_02_type = none
                 assert result["matched"], result
                 transitions = int.from_bytes(bytes.fromhex(request("memr 0x530 2")["data"]), "little")
                 cycles = int.from_bytes(bytes.fromhex(request("memr 0x534 4")["data"]), "little")
-                expected = cycles * 65536 / 133333333
+                expected = cycles * 65536 / (150000000 if onboard else 133333333)
                 assert abs(transitions - expected) <= 4, (transitions, cycles, expected)
                 assert read_gr(0xa1) & 0x7f == 0x3f
                 out("0x3ce", "0x0500")
