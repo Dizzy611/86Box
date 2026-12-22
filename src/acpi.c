@@ -1427,10 +1427,13 @@ acpi_reg_write_common_regs(UNUSED(int size), uint16_t addr, uint8_t val, void *p
                 }
 
                 if (sus_typ & SUS_SUSPEND) {
-                    if (sus_typ & SUS_NVR) {
-                        /* Suspend to RAM. */
+                    /* Suspend to RAM. The shutdown byte is set to FFh here
+                       for every other board; the chipset itself writes no
+                       CMOS. The ThinkPad 380Z BIOS (IGET30WW) writes its own
+                       resume code, 0Eh, to CMOS 0Fh before SUS_EN, and POST
+                       resumes on it (SMM 3000:4017); FFh makes it POST cold. */
+                    if ((sus_typ & SUS_NVR) && (machines[machine].init != machine_at_tp380z_init))
                         nvr_reg_write(0x000f, 0xff, dev->nvr);
-                    }
 
                     /* The machine sleeps: from the end
                        of this block of CPU time, the CPU no longer runs and
