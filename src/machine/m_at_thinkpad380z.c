@@ -31,6 +31,7 @@
  */
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +61,7 @@
 #include "cpu.h"
 #include <86box/machine.h>
 #include <86box/l2_diag.h>
+#include <86box/runctl.h>
 
 #ifdef ENABLE_TP380Z_LOG
 int tp380z_do_log = ENABLE_TP380Z_LOG;
@@ -267,7 +269,25 @@ tp380z_ec_transfer(void *priv)
     if (regs[0x01] & 0x20)
         target = (target >> 1) | (target << 7);
 
-    if (protocol == 0x0b) {
+    if (regs[0x0f] && (regs[0x52] == regs[0x0f]) && (regs[0x53] == 0x04) && (protocol == 0x0b)) {
+        /* [B] IGHT05WW 8334 answers a target equal to EC[0Fh] itself (the
+           BIOS sets it) through its command table at 89F4. Command 04h as a
+           block read (8A9C -> 98AA) returns 16 bytes: for each thermal zone
+           0-7 a little-endian word in 0.1 K, (T + 273.0) * 10, from the
+           sensor's half-degree reading, or 0 for an absent zone (FF37 bit
+           clear). The SMM thermal check (ICET31WW 1000:B22A, AA64) refuses a
+           resume from suspend above the zone's critical threshold (71 C);
+           an empty block left its readings uninitialised. [I] One zone, at
+           a fixed 40 C: the laptop's zones and temperatures are unmeasured.
+           The H8 also posts event 35h on completion; the event queue is not
+           modelled. */
+        const uint16_t temp = (40 + 273) * 10;
+
+        memset(&regs[0x54], 0, 16);
+        regs[0x54] = temp & 0xff;
+        regs[0x55] = temp >> 8;
+        regs[0x74] = 16;
+    } else if (protocol == 0x0b) {
         /* [B] The SMM handler's block read (command 04h, EC[50]=0Bh, SMM
            B000:F4EE) returns early on any error status, leaving its byte
            count local uninitialised. E8DC then copies count/2 bytes into an
@@ -453,6 +473,8 @@ tp380z_ec_write(uint16_t port, uint8_t val, void *priv)
 
 typedef struct tp380z_asic_t {
     tp380z_ec_t ec;
+    pc_timer_t fn_timer;
+    int      fn_keys; /* Machine option: Win stands in for Fn. */
     void    *flash;
     uint8_t  i2cb_index;
     uint8_t  aci;
@@ -541,6 +563,46 @@ tp380z_asic_write(uint16_t port, uint8_t val, void *priv)
     }
 }
 
+/* Fn while the machine is suspended to RAM wakes it [I]: the H8 sees the
+   key on standby power and wakes the system on GPI1#, the EC's SCI output
+   (tp380z_ec_sci()), so the BIOS finds GPI_STS. Which event code, if any,
+   the H8 leaves in RAM 3Ch for it is unread; with none the resume SMI takes
+   its default and resumes (ICET31WW SYS event map, DS:2924). The H8's
+   Fn+F1-F12 hotkeys are not modelled, so Win + F1-F12 do nothing.
+
+   keyboard_fn_handler() runs on the UI thread: it decides there whether Win
+   is consumed, and hands the wake to the CPU thread, which also runs while
+   the emulator is paused for the sleep. */
+static atomic_int tp380z_asleep;
+
+static void
+tp380z_fn_wake(UNUSED(void *priv))
+{
+    if (!acpi_sleeping)
+        return;
+    acpi_gpe_event(ACPI_GPE_GPI);
+    runctl_resume(RUN_PAUSE_SLEEP);
+}
+
+static int
+tp380z_fn_key(int key)
+{
+    if (!atomic_load(&tp380z_asleep) && !(runctl_pause_reasons() & RUN_PAUSE_SLEEP))
+        return 0;
+    if (!key)
+        runctl_call(tp380z_fn_wake, NULL);
+    return 1;
+}
+
+static void
+tp380z_fn_tick(void *priv)
+{
+    tp380z_asic_t *dev = (tp380z_asic_t *) priv;
+
+    atomic_store(&tp380z_asleep, !!acpi_sleeping);
+    timer_on_auto(&dev->fn_timer, 4000.0);
+}
+
 static void
 tp380z_asic_reset(void *priv)
 {
@@ -607,6 +669,7 @@ tp380z_asic_init(UNUSED(const device_t *info))
     mouse_ps2_trackpoint_wire(1, 1);
     timer_add(&dev->ec.smbus_timer, tp380z_ec_transfer, &dev->ec, 0);
     timer_add(&dev->ec.mailbox_timer, tp380z_ec_mailbox, &dev->ec, 0);
+    timer_add(&dev->fn_timer, tp380z_fn_tick, dev, 0);
     timer_add(&dev->ec.timer, tp380z_ec_consume, &dev->ec, 0);
     tp380z_memory_init(&dev->ec);
     tp380z_eeprom_init(&dev->ec);
@@ -633,6 +696,9 @@ tp380z_asic_close(void *priv)
     timer_disable(&dev->ec.timer);
     timer_disable(&dev->ec.smbus_timer);
     timer_disable(&dev->ec.mailbox_timer);
+    timer_disable(&dev->fn_timer);
+    if (dev->fn_keys)
+        keyboard_fn_handler = NULL;
     tp380z_eeprom_save(&dev->ec);
     spd_present = 0;
     mouse_ps2_trackpoint_wire(0, 1);
@@ -715,7 +781,8 @@ machine_at_tp380z_init(const machine_t *model)
 int
 machine_at_tp380xd_mmx_init(const machine_t *model)
 {
-    int ret;
+    tp380z_asic_t *asic;
+    int            ret;
 
     /* Unmodified 512 KiB ICET31WW flash ($0028000.FL1); file offset = flash offset [B]. */
     ret = bios_load_linear("roms/machines/tp380xd/icet31ww.bin",
@@ -759,9 +826,47 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
     /* [B] POST writes the PC97338 configuration (index 52h first, then
        double writes) as on the 380Z; the PC87338 model stands in (ledger XD10). */
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
-    device_add(&tp380z_asic_device);
+    asic = device_add(&tp380z_asic_device);
+    device_context(model->device);
+    asic->fn_keys = machine_get_config_int("fn_keys");
+    device_context_restore();
+    if (asic->fn_keys) {
+        keyboard_fn_handler = tp380z_fn_key;
+        timer_on_auto(&asic->fn_timer, 4000.0);
+    }
 
     tp380z_log("TP380XD: PCI slots registered (00=430TX, 02=PCI1250A, 03=NM2160, 06=PIIX4)\n");
 
     return ret;
 }
+
+static const device_config_t tp380xd_config[] = {
+    // clang-format off
+    {
+        .name           = "fn_keys",
+        .description    = "Win acts as Fn (resume from suspend)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+    // clang-format on
+};
+
+const device_t tp380xd_device = {
+    .name          = "IBM ThinkPad 380XD",
+    .internal_name = "tp380xd",
+    .flags         = 0,
+    .local         = 0,
+    .init          = NULL,
+    .close         = NULL,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = tp380xd_config
+};

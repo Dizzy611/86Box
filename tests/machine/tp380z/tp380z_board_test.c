@@ -41,6 +41,7 @@
 #include "cpu.h"
 #include <86box/machine.h>
 #include <86box/acpi.h>
+#include <86box/runctl.h>
 
 /* -------- Minimal emulator stubs -------- */
 int             bios_only              = 0;
@@ -116,6 +117,15 @@ void timer_add(pc_timer_t *timer, void (*callback)(void *), void *priv, int star
 }
 void timer_enable(pc_timer_t *timer) { timer->flags |= TIMER_ENABLED; }
 void timer_disable(pc_timer_t *timer) { timer->flags &= ~TIMER_ENABLED; }
+void timer_on_auto(pc_timer_t *timer, double period) { (void) period; timer->flags |= TIMER_ENABLED; }
+int  acpi_sleeping = 0;
+int (*keyboard_fn_handler)(int key) = NULL;
+void device_context(const device_t *dev) { (void) dev; }
+void device_context_restore(void) { }
+int  machine_get_config_int(char *s) { (void) s; return 0; }
+void runctl_call(void (*fn)(void *arg), void *arg) { fn(arg); }
+void runctl_resume(run_pause_t reason) { (void) reason; }
+uint32_t runctl_pause_reasons(void) { return 0; }
 
 static int checks = 0;
 static int fails  = 0;
@@ -538,6 +548,29 @@ test_ec(void)
     ec_write(0x50, 0x0b);
     ec_complete();
     CHECK(ec_read(0x51) == 0x80 && ec_read(0x74) == 0, "block read completes with an empty block");
+    /* IGHT05WW 8334/98AA: the H8's own device (target = EC[0Fh]), command
+       04h block read: per zone a word in 0.1 K, 0 for an absent zone. */
+    ec_write(0x0f, 0x02);
+    ec_write(0x52, 0x02);
+    ec_write(0x53, 0x04);
+    ec_write(0x50, 0x0b);
+    ec_complete();
+    CHECK(ec_read(0x51) == 0x80 && ec_read(0x74) == 16, "H8 thermal block read returns 16 bytes");
+    CHECK(ec_read(0x54) == 0x3a && ec_read(0x55) == 0x0c && ec_read(0x56) == 0 && ec_read(0x63) == 0,
+          "zone 0 reads 313.0 K, zones 1-7 absent");
+    ec_write(0x0f, 0x00);
+    {
+        const int gpi = gpi_events;
+
+        tp380z_fn_tick(io_priv);
+        CHECK(!tp380z_fn_key(0) && gpi_events == gpi, "Win passes through while awake");
+        acpi_sleeping = 1;
+        tp380z_fn_tick(io_priv);
+        CHECK(tp380z_fn_key(0) && gpi_events == gpi + 1, "Win wakes a suspended machine on GPI1#");
+        CHECK(tp380z_fn_key(3) && gpi_events == gpi + 1, "Win + F3 while suspended is consumed");
+        acpi_sleeping = 0;
+        tp380z_fn_tick(io_priv);
+    }
     ec_write(0x3a, 0);
     ec_write(0x52, 0x57);
     ec_write(0x53, 0x48);
