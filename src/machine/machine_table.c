@@ -29242,8 +29242,8 @@ const machine_t machines[] = {
             .block       = CPU_BLOCK_NONE,
             .min_bus     = 66666667,
             .max_bus     = 66666667,
-            .min_voltage = 1800,
-            .max_voltage = 1800,
+            .min_voltage = 1935,
+            .max_voltage = 2150,
             .min_multi   = 3.5,
             .max_multi   = 4.0
         },

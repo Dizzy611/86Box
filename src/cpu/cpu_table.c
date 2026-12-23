@@ -7795,8 +7795,9 @@ const cpu_family_t cpu_families[] = {
         }
     }, {
         /* Tillamook (0.25 um) on an MMC-1 module, as on the ThinkPad 380XD's
-           Pentium MMX board. Same CPUID and timing as pentium_tillamook; the
-           1.8 V core keeps it off the desktop Socket 7 menus. */
+           Pentium MMX board. Same CPUID, timing and core voltages as
+           pentium_tillamook; the package keeps it off the desktop Socket 7 menus
+           and the voltage off the 380Z's. */
         .package       = CPU_PKG_MMC1,
         .manufacturer  = "Intel",
         .name          = "Mobile Pentium MMX",
@@ -7808,7 +7809,7 @@ const cpu_family_t cpu_families[] = {
                 .fpus               = fpus_internal,
                 .rspeed             = 233333333,
                 .multi              = 3.5,
-                .voltage            = 1800,
+                .voltage            = 1935,
                 .edx_reset          = 0x581,
                 .cpuid_model        = 0x581,
                 .cyrix_id           = 0,
@@ -7825,7 +7826,7 @@ const cpu_family_t cpu_families[] = {
                 .fpus               = fpus_internal,
                 .rspeed             = 266666666,
                 .multi              = 4.0,
-                .voltage            = 1800,
+                .voltage            = 2150,
                 .edx_reset          = 0x582,
                 .cpuid_model        = 0x582,
                 .cyrix_id           = 0,
