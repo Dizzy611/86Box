@@ -56,6 +56,7 @@ typedef struct piix_io_trap_t {
     struct _piix_ *dev;
     void          *trap;
     uint8_t        dev_id;
+    uint8_t        gstby; /* Can reload the Global Standby Timer. */
     uint32_t      *sts_reg, *en_reg, sts_mask, en_mask;
 } piix_io_trap_t;
 
@@ -323,6 +324,9 @@ piix_trap_io(UNUSED(const uint16_t size), UNUSED(const uint16_t port), UNUSED(co
         *(trap->sts_reg) |= trap->sts_mask;
         acpi_raise_smi(trap->dev->acpi, 1);
     }
+
+    if (trap->gstby)
+        acpi_gstby_device(trap->dev->acpi, trap->dev_id);
 }
 
 static void
@@ -341,13 +345,18 @@ piix_trap_update_devctl(piix_t *dev, uint8_t trap_id, uint8_t dev_id,
                         uint16_t addr, uint16_t size)
 {
     piix_io_trap_t *trap = &dev->io_traps[trap_id];
-    enable               = (dev->acpi->regs.devctl & devctl_mask) && enable;
+    /* Device 11's VGA registers only reload the burst timers (PIIX4E
+       11.3.5.12, p. 229). */
+    const uint8_t gstby = !((dev_id == 11) && (addr == 0x3b0));
+
+    enable = ((dev->acpi->regs.devctl & devctl_mask) || (gstby && (dev->acpi->gstby_hooked & (1 << dev_id)))) && enable;
 
     /* Set up Device I/O traps dynamically. */
     if (enable && !trap->trap) {
         trap->dev      = dev;
         trap->trap     = io_trap_add((dev_id <= 3) ? piix_trap_io_ide : piix_trap_io, trap);
         trap->dev_id   = dev_id;
+        trap->gstby    = gstby;
         trap->sts_reg  = &dev->acpi->regs.devsts;
         trap->sts_mask = 0x00010000 << dev_id;
         trap->en_reg   = &dev->acpi->regs.devctl;
@@ -502,6 +511,44 @@ piix_trap_update(void *priv)
     temp = fregs[0x72] & 0x0f;
     piix_trap_update_devctl(dev, trap_id++, 13, 0x02000000, fregs[0x72] & 0x10, (fregs[0x70] | (fregs[0x71] << 8)) & ~temp, temp + 1);
     /* Programmable memory trap not implemented. */
+}
+
+/* The events that reload the PIIX4's Global Standby Timer: the device
+   monitors enabled in DEVACTA (GRLD_EN_DEV, bits 13:0), and in DEVACTB
+   IRQ 1 and 12 (GRLD_EN_KBC_MS, bit 2) and the unmasked IRQ 1, 3-7 and 9-15
+   (GRLD_EN_IRQ, bit 6) (PIIX4E 7.1.15 and 7.1.16, pp. 129-130). DEVRESD adds
+   IRQ 1 and 12 to device 11, and DACK#s to devices 4, 5 and 8 (7.1.14,
+   p. 128).
+
+   Not modelled: NMI and INIT, the GPI inputs (GPICTL), the memory ranges of
+   devices 12 and 13, the PCI bus utilization monitor (VIDEO_EN), PCI bus
+   master requests (BM_RLD_DEV8), and the IDE DACK#s, whose transfers follow a
+   command written to the drive's registers. */
+static void
+piix_gstby_update(piix_t *dev)
+{
+    static const uint8_t audio_dacks[6] = { 0x01, 0x02, 0x08, 0x20, 0x40, 0x80 };
+    static const uint8_t lpt_dacks[4]   = { 0x01, 0x02, 0x08, 0x00 };
+    const uint8_t       *fregs          = dev->regs[3];
+    const uint16_t       devs           = (fregs[0x54] | (fregs[0x55] << 8)) & 0x3fff;
+    uint16_t             irqs           = (fregs[0x58] & 0x04) ? 0x1002 : 0x0000;
+    uint8_t              dacks          = 0x00;
+
+    if (devs & 0x0800)
+        irqs |= ((fregs[0x52] & 0x08) ? 0x0002 : 0x0000) | ((fregs[0x52] & 0x10) ? 0x1000 : 0x0000);
+
+    if (devs & 0x0010) {
+        for (uint8_t i = 0; i < 6; i++) {
+            if (fregs[0x50] & (1 << i))
+                dacks |= audio_dacks[i];
+        }
+    }
+    if ((devs & 0x0020) && (fregs[0x51] & 0x08))
+        dacks |= 0x04;
+    if ((devs & 0x0100) && (fregs[0x52] & 0x02))
+        dacks |= lpt_dacks[(fregs[0x52] >> 5) & 0x03];
+
+    acpi_set_gstby_events(dev->acpi, devs, irqs, (fregs[0x58] & 0x40) ? 0xfefa : 0x0000, dacks);
 }
 
 /*
@@ -1808,8 +1855,10 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
             case 0xd4:
             case 0xd5:
                 fregs[addr] = val;
-                if ((addr == 0x5c) || (addr == 0x60) || (addr == 0x61) || (addr == 0x62) || (addr == 0x64) || (addr == 0x65) || (addr == 0x68) || (addr == 0x69) || (addr == 0x70) || (addr == 0x71))
+                if ((addr == 0x5c) || (addr == 0x5d) || (addr == 0x5f) || (addr == 0x60) || (addr == 0x61) || (addr == 0x62) || (addr == 0x64) || (addr == 0x65) || (addr == 0x67) || (addr == 0x68) || (addr == 0x69) || (addr == 0x70) || (addr == 0x71))
                     piix_trap_update(dev);
+                else if ((addr == 0x54) || (addr == 0x55))
+                    piix_gstby_update(dev);
                 break;
             case 0x4a:
                 fregs[addr] = val & 0x73;
@@ -1828,17 +1877,21 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 break;
             case 0x50:
                 fregs[addr] = val & 0x3f;
+                piix_gstby_update(dev);
                 break;
             case 0x51:
                 fregs[addr] = val & 0x58;
                 piix_trap_update(dev);
+                piix_gstby_update(dev);
                 break;
             case 0x52:
                 fregs[addr] = val & 0x7f;
                 piix_trap_update(dev);
+                piix_gstby_update(dev);
                 break;
             case 0x58:
                 fregs[addr] = val & 0x77;
+                piix_gstby_update(dev);
                 break;
             case 0x5b:
                 fregs[addr] = val & 0x03;

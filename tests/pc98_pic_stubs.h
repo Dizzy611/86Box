@@ -8,6 +8,7 @@
 
 /* These fixtures exercise the legacy PIC without ACPI or an I/O APIC. */
 int          acpi_sleeping;
+uint16_t     acpi_gstby_irqs;
 uint32_t     cpu_fast_off_flags;
 cpu_events_t cpu_events;
 
@@ -18,6 +19,11 @@ cpu_fast_off_advance(void)
 
 void
 acpi_irq_resume(UNUSED(uint16_t lines), UNUSED(uint16_t unmasked))
+{
+}
+
+void
+acpi_gstby_irq(UNUSED(uint16_t lines), UNUSED(uint16_t unmasked))
 {
 }
 

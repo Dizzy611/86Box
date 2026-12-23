@@ -193,6 +193,11 @@ typedef struct acpi_t {
     pc_timer_t  per_timer;
     pc_timer_t  gstby_timer; /* PIIX4 Global Standby Timer, */
     int         gstby_count; /* and the ticks left on it */
+    uint16_t    gstby_devs;  /* What reloads it: device monitors 0-13, */
+    uint16_t    gstby_hooked;        /* (those with their I/O ranges hooked), */
+    uint16_t    gstby_irqs;          /* IRQs whatever their mask, */
+    uint16_t    gstby_irqs_unmasked; /* unmasked IRQs */
+    uint8_t     gstby_dacks;         /* and DACK#s */
     nvr_t      *nvr;
 #ifdef APM_H
     apm_t      *apm;
@@ -222,6 +227,7 @@ extern int        acpi_enabled;
    the CPU. SUS_NVR marks suspend to RAM, where the main power (VCC) is off
    and only the resume well and the devices on standby power still run. */
 extern int        acpi_sleeping;
+extern uint16_t   acpi_gstby_irqs;
 
 extern void acpi_sleep_external(int (*poll)(void *priv), void *priv);
 
@@ -249,6 +255,12 @@ extern void    acpi_sleep_run(int32_t cycs);
 extern void    acpi_gpe_event(int source);
 /* IRQs raised while the machine sleeps (IRQ resume). */
 extern void    acpi_irq_resume(uint16_t lines, uint16_t unmasked);
+/* The PIIX4's Global Standby Timer: its reload events, as the chipset's
+   enables set them, and the events. */
+extern void    acpi_set_gstby_events(acpi_t *dev, uint16_t devs, uint16_t irqs, uint16_t irqs_unmasked,
+                                     uint8_t dacks);
+extern void    acpi_gstby_device(acpi_t *dev, int dev_id);
+extern void    acpi_gstby_irq(uint16_t lines, uint16_t unmasked);
 extern void    acpi_update_irq(acpi_t *dev);
 extern void    acpi_raise_smi(void *priv, int do_smi);
 extern void    acpi_gp_timer_timeout(void *priv, int n);
