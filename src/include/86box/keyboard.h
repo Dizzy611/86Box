@@ -209,6 +209,9 @@ typedef struct scancode {
 #define KBC_FLAG_IS_CLONE  0x40000000
 #define KBC_FLAG_IS_GREEN  0x20000000
 #define KBC_FLAG_IS_TYPE2  0x10000000
+/* The controller runs on standby power, as a notebook's embedded controller
+   does, so it keeps its state through suspend to RAM. */
+#define KBC_FLAG_STANDBY_POWER 0x08000000
 
 /* UPI-42 keyboard controller firmware image, relative to the ROM path. */
 #define KBC_UPI42_ROM_IBM_1983 "roms/kbc/ibm/1503033.bin"

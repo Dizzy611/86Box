@@ -225,8 +225,8 @@ extern int        acpi_sleeping;
 
 extern void acpi_sleep_external(int (*poll)(void *priv), void *priv);
 
-/* Nonzero during the device reset that ends such a sleep: a device that
-   stays powered through the suspend keeps its state then. */
+/* Nonzero during the device reset that ends such a sleep, or an ACPI sleeping
+   state: a device that stays powered through the suspend keeps its state then. */
 extern int acpi_external_resume;
 
 extern const device_t acpi_ali_device;
