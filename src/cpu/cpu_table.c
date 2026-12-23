@@ -7432,6 +7432,51 @@ const cpu_family_t cpu_families[] = {
             { .name = "", 0 }
         }
     }, {
+        /* Tillamook (0.25 um) on an MMC-1 module, as on the ThinkPad 380XD's
+           Pentium MMX board. Same CPUID and timing as pentium_tillamook; the
+           1.8 V core keeps it off the desktop Socket 7 menus. */
+        .package       = CPU_PKG_MMC1,
+        .manufacturer  = "Intel",
+        .name          = "Mobile Pentium MMX",
+        .internal_name = "pentium_mmx_mobile",
+        .cpus          = (const CPU[]) {
+            {
+                .name               = "233",
+                .cpu_type           = CPU_PENTIUMMMX,
+                .fpus               = fpus_internal,
+                .rspeed             = 233333333,
+                .multi              = 3.5,
+                .voltage            = 1800,
+                .edx_reset          = 0x581,
+                .cpuid_model        = 0x581,
+                .cyrix_id           = 0,
+                .cpu_flags          = CPU_SUPPORTS_DYNAREC | CPU_REQUIRES_DYNAREC,
+                .mem_read_cycles    = 21,
+                .mem_write_cycles   = 21,
+                .cache_read_cycles  = 10,
+                .cache_write_cycles = 10,
+                .atclk_div          = 28
+            },
+            {
+                .name               = "266",
+                .cpu_type           = CPU_PENTIUMMMX,
+                .fpus               = fpus_internal,
+                .rspeed             = 266666666,
+                .multi              = 4.0,
+                .voltage            = 1800,
+                .edx_reset          = 0x582,
+                .cpuid_model        = 0x582,
+                .cyrix_id           = 0,
+                .cpu_flags          = CPU_SUPPORTS_DYNAREC | CPU_REQUIRES_DYNAREC,
+                .mem_read_cycles    = 24,
+                .mem_write_cycles   = 24,
+                .cache_read_cycles  = 12,
+                .cache_write_cycles = 12,
+                .atclk_div          = 32
+            },
+            { .name = "", 0 }
+        }
+    }, {
         .package       = CPU_PKG_SLOT1,
         .manufacturer  = "Intel",
         .name          = "Pentium II (Deschutes)",
