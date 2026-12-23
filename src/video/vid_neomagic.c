@@ -2726,10 +2726,12 @@ neomagic_in(uint16_t addr, void *priv)
                          * NM2200 bit 5: set with no external monitor. The 380Z VBIOS (IGET30WW,
                          * C000:22E2, 4F14h BL=05h) reports a CRT when it is clear, and the
                          * resume SMI then switches to the CRT alone (3000:1650). The sense
-                         * line is inferred from that code [B/I]. A physical 380D read CR25 00h
-                         * with no monitor, so the NM2093 keeps the stored bit.
+                         * line is inferred from that code [B/I]. The 380XD VBIOS (NM2160) has
+                         * the same routine at C000:1971 and reads CR25 too (CS:00BAh bit 7
+                         * clear), so the NM2160 follows the NM2200 [B/I]. A physical 380D read
+                         * CR25 00h with no monitor, so the NM2093 keeps the stored bit.
                          */
-                        if (dev->model == NEOMAGIC_NM2200)
+                        if (dev->model == NEOMAGIC_NM2200 || dev->model == NEOMAGIC_NM2160)
                             cr25 = (cr25 & ~0x20) | (dev->monitor ? 0x00 : 0x20);
                         return cr25;
                     }

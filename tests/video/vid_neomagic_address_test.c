@@ -1547,6 +1547,30 @@ test_group9_nm2160(neomagic_t *nm20)
     CHECK(gr_read(xd, 0x88) == 0x0c && gr_read(xd, 0x89) == 0x0e);
     CHECK(xd->svga.hwcursor.addr == 0x1ff000u);
 
+    /* CR25 bit 5 is the CRT sense (set: no external monitor), as on the NM2200; the NM2093 keeps the stored bit. */
+    {
+        const int saved_xd = xd->monitor, saved_nm20 = nm20->monitor;
+
+        neomagic_out(0x3d4, 0x25, xd);
+        neomagic_out(0x3d5, 0x00, xd);
+        xd->monitor = 0;
+        CHECK((neomagic_in(0x3d5, xd) & 0x20) == 0x20);
+        xd->monitor = 1;
+        CHECK((neomagic_in(0x3d5, xd) & 0x20) == 0x00);
+        neomagic_out(0x3d5, 0x20, xd);
+        CHECK((neomagic_in(0x3d5, xd) & 0x20) == 0x00);
+        xd->monitor = saved_xd;
+        neomagic_out(0x3d5, 0x00, xd);
+
+        neomagic_out(0x3c2, 0x03, nm20);
+        gr_write(nm20, 0x09, 0x26);
+        neomagic_out(0x3d4, 0x25, nm20);
+        neomagic_out(0x3d5, 0x00, nm20);
+        nm20->monitor = 0;
+        CHECK((neomagic_in(0x3d5, nm20) & 0x20) == 0x00);
+        nm20->monitor = saved_nm20;
+    }
+
     /* BAR sizing: BAR0 16 MiB prefetchable, BAR1 2 MiB, BAR2 1 MiB; no ROM BAR on board. */
     pci_write32(xd, 0x10, 0xffffffffu);
     pci_write32(xd, 0x14, 0xffffffffu);
