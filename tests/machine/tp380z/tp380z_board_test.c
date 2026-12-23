@@ -136,6 +136,8 @@ acpi_gpe_event(int source)
 void pclog_ex(const char *fmt, va_list ap) { (void) fmt; (void) ap; }
 void warning(const char *fmt, ...) { (void) fmt; }
 void fatal(const char *fmt, ...) { (void) fmt; abort(); }
+static int power_offs = 0;
+void plat_power_off(void) { power_offs++; }
 const char *machine_get_nvr_name_ex(int m) { (void) m; return stub_nvr_name; }
 void machine_at_common_init(const machine_t *model) { (void) model; }
 void machine_at_add_kbc(const machine_t *model) { (void) model; }
@@ -510,6 +512,30 @@ test_ec(void)
     ec_write(0x50, 7);
     ec_complete();
     CHECK(ec_read(0x51) == 0x80 && ec_read(0x54) == 0x7f, "new EEPROM startup list selects the BIOS default");
+
+    /* IGHT05WW 8334 / 8B08: the EC's own address (EC[0Fh], set by the
+       BIOS) with send byte 05h powers off; the address is compared before
+       the rotate. Anything else at that address is still an absent device. */
+    ec_write(0x01, 0x20);
+    ec_write(0x0f, 0x02);
+    ec_write(0x52, 0x02);
+    ec_write(0x53, 0x06);
+    ec_write(0x50, 0x07);
+    ec_complete();
+    CHECK(power_offs == 0 && ec_read(0x51) == 0x90, "other internal command does not power off");
+    ec_write(0x53, 0x05);
+    ec_write(0x50, 0x06);
+    ec_complete();
+    CHECK(power_offs == 0 && ec_read(0x51) == 0x90, "command 05h needs send byte");
+    ec_write(0x50, 0x04);
+    ec_complete();
+    CHECK(power_offs == 1, "send byte 05h to the EC powers off");
+    tp380z_asic_reset(io_priv);
+    ec_write(0x52, 0x00);
+    ec_write(0x53, 0x05);
+    ec_write(0x50, 0x04);
+    ec_complete();
+    CHECK(power_offs == 1 && ec_read(0x51) == 0x90, "no internal target while EC[0Fh] is zero");
     mem_size = 32768;
 }
 

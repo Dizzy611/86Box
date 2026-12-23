@@ -54,6 +54,7 @@
 #include <86box/keyboard.h>
 #include <86box/mouse.h>
 #include <86box/pci.h>
+#include <86box/plat.h>
 #include <86box/plat_unused.h>
 #include "cpu.h"
 #include <86box/machine.h>
@@ -260,6 +261,27 @@ tp380z_ec_transfer(void *priv)
     const uint8_t channel  = (regs[0x3a] >> 4) & 3;
     uint8_t       target   = regs[0x52];
     uint8_t       error    = 0;
+
+    /* [B] IGHT05WW 8334: before any bus cycle, an address equal to EC[0Fh]
+       (compared as written, before the rotate below) selects a target
+       inside the EC. 89F4 dispatches its command byte EC[53h] through the
+       table at 8A0E. Command 05h, sent as protocol 04h (send byte), runs
+       8B08 -> 0542: P6DR bit 0 low with its DDR bit set, then 02CE sets
+       the power state F810 to 0Eh and returns to the main loop without
+       completing the transfer. The APM power-off handler in IGET30WW sends
+       it after parking the disk (EC[52h]=02h = EC[0Fh]). [I] P6.0 holds
+       the main supply on. */
+    if (regs[0x0f] && (target == regs[0x0f])) {
+        if ((regs[0x53] == 0x05) && (protocol == 0x04)) {
+            tp380z_log("TP380Z EC: internal target power off\n");
+            plat_power_off();
+            return;
+        }
+        /* The other internal commands are not modelled; they still fail
+           as an absent device. */
+        tp380z_log("TP380Z EC: unmodelled internal target command %02X protocol %02X\n",
+                   regs[0x53], protocol);
+    }
 
     if (regs[0x01] & 0x20)
         target = (target >> 1) | (target << 7);
