@@ -51,6 +51,10 @@ int        acpi_rtc_status     = 0;
 atomic_int acpi_pwrbut_pressed = 0;
 int        acpi_enabled        = 0;
 int        acpi_sleeping       = 0;
+/* Set while a chipset without ACPI is suspended (acpi_sleep_external()). */
+static int (*acpi_ext_poll)(void *priv) = NULL;
+static void *acpi_ext_priv              = NULL;
+int          acpi_external_resume       = 0;
 
 /* The machine's ACPI device, for the global power button, sleep and GPE
    calls; a hold request from another thread. */
@@ -1680,7 +1684,8 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
             dev->regs.gporeg[addr & 3] = val;
             if ((addr == 0x34) && (machines[machine].init == machine_at_cubx_init))
                 hdc_onboard_enabled = (val & 0x01);
-            else if ((addr == 0x37) && (machines[machine].init == machine_at_acerv66ma_init))
+            else if ((addr == 0x37) && ((machines[machine].init == machine_at_acerv65ma_init) ||
+                                        (machines[machine].init == machine_at_acerv66ma_init)))
                 sst_set_xor(!(val & 0x20));
             else if ((addr == 0x37) && (machines[machine].init == machine_at_acerm21a_init))
                 sst_set_xor_mask(((!(val & 0x01)) << 18) | ((!(val & 0x04)) << 17));
@@ -3125,11 +3130,34 @@ acpi_wake_now(acpi_t *dev)
     acpi_smi_edge(dev, 0);
 }
 
+/* A chipset without ACPI that can stop the CPU (the MPIIX's suspend) sleeps
+   through here too: only the timers run until its poll() says it has woken
+   the machine. A NULL poll() ends the sleep. */
+void
+acpi_sleep_external(int (*poll)(void *priv), void *priv)
+{
+    acpi_ext_poll = poll;
+    acpi_ext_priv = priv;
+    acpi_sleeping = (poll != NULL);
+}
+
 void
 acpi_sleep_run(int32_t cycs)
 {
     acpi_t        *dev = acpi_active;
     const uint64_t end = tsc + (uint64_t) ((cycs > 0) ? cycs : 0);
+
+    if (acpi_ext_poll != NULL) {
+        while (TIMER_VAL_LESS_THAN_VAL(timer_target, end)) {
+            if (!TIMER_VAL_LESS_THAN_VAL(timer_target, tsc))
+                tsc = timer_target;
+            timer_process();
+        }
+        tsc = end;
+        if (acpi_ext_poll(acpi_ext_priv))
+            acpi_sleep_external(NULL, NULL);
+        return;
+    }
 
     /* The CPU is stopped: time passes for the timers alone. */
     while ((dev != NULL) && dev->sleeping) {
@@ -3364,6 +3392,11 @@ acpi_reset(void *priv)
                        otherwise POST applies the AC power loss policy, which powers off on invalid CMOS */
     if (machines[machine].init == machine_at_bravomst6233_init)
         dev->regs.gpireg[1] = (sound_card_current[0] == SOUND_INTERNAL) ? 0x1d : 0xfd;
+    else if (machines[machine].init == machine_at_acerv65ma_init)
+        /* Acer V65MA:
+           - Bit 5: Must be cleared to avoid the password violated error.
+           - Bit 6: OEM mode(?) - Hides Acer logo and copyright string in POST when cleared. */
+        dev->regs.gpireg[1] = 0xdf;
     else
         dev->regs.gpireg[1] = 0xff;
     /* A-Trend ATC7020BXII:

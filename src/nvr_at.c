@@ -305,6 +305,8 @@ typedef struct local_t {
 
     uint8_t  wp[2];
     uint8_t  bank[8];
+    /* Optional second 128-byte bank that replaces the data port while set (nvr_at_set_alt_bank()). */
+    uint8_t *alt_data;
     uint8_t *lock;
 
     /* National PC873xx RTC: registers 40h-7Fh of banks 1 and 2, unless the
@@ -451,14 +453,16 @@ timer_update_irq(nvr_t *nvr)
     if (irq || (local->irq_state != !!irq)) {
         if (irq) {
             nvr->regs[RTC_REGC] |= REGC_IRQF;
-            picintlevel(1 << nvr->irq, &local->irq_state);
+            if (nvr->irq >= 0)
+                picintlevel(1 << nvr->irq, &local->irq_state);
             if (local->smi_enable) {
                 smi_raise();
                 local->smi_status = 1;
             }
         } else {
             nvr->regs[RTC_REGC] &= ~REGC_IRQF;
-            picintclevel(1 << nvr->irq, &local->irq_state);
+            if (nvr->irq >= 0)
+                picintclevel(1 << nvr->irq, &local->irq_state);
         }
     }
 }
@@ -742,6 +746,11 @@ nvr_write(uint16_t addr, uint8_t val, void *priv)
     if (local->bank[addr_id] == 0xff)
         return;
 
+    if ((addr & 1) && (local->alt_data != NULL)) {
+        local->alt_data[local->addr[addr_id] & 0x7f] = val;
+        return;
+    }
+
     if (addr & 1) {
 #if 0
         if (local->bank[addr_id] == 0xff)
@@ -800,6 +809,8 @@ nvr_read(uint16_t addr, void *priv)
 
     if (local->bank[addr_id] == 0xff)
         ret = 0xff;
+    else if ((addr & 1) && (local->alt_data != NULL))
+        ret = local->alt_data[local->addr[addr_id] & 0x7f];
     else if ((addr & 1) && (nvr_rtc_bank_reg(nvr, (local_t *) local, local->addr[addr_id]) != NULL)) {
         if (local->bank_read != NULL)
             ret = local->bank_read(nvr_rtc_bank(nvr, local), local->addr[addr_id], local->bank_priv);
@@ -1189,6 +1200,18 @@ nvr_via_wp_set(int set, int reg, nvr_t *nvr)
         local->wp_32 = set;
 }
 
+/* While data is not NULL, the data port reads and writes these 128 bytes
+   instead of the RTC/CMOS (index port unchanged); NULL restores the CMOS.
+   For a machine that switches the port to a second memory with a chipset
+   output pin, such as the ThinkPad 380D's MPIIX SMOUT bit 3. */
+void
+nvr_at_set_alt_bank(nvr_t *nvr, uint8_t *data)
+{
+    local_t *local = (local_t *) nvr->data;
+
+    local->alt_data = data;
+}
+
 void
 nvr_bank_set(int base, uint8_t bank, nvr_t *nvr)
 {
@@ -1396,4 +1419,131 @@ const device_t nvr_at_device = {
     .speed_changed = nvr_at_speed_changed,
     .force_redraw  = NULL,
     .config        = NULL
+};
+
+static void *
+nvr_rtc8088_init(const device_t *info)
+{
+    static rom_t rom;
+    const int    variant  = device_get_config_int("rom");
+    const uint32_t rom_addr = device_get_config_hex20("bios_addr");
+    static const char *const rom_names[] = {
+        "roms/rtc/glatick/GLaTICK_0.8.8_AT.ROM",
+        "roms/rtc/glatick/GLaTICK_0.8.8_AT_12H.ROM",
+        "roms/rtc/glatick/GLaTICK_0.8.8_AT_2x0.ROM",
+        "roms/rtc/glatick/GLaTICK_0.8.8_AT_2x0_12H.ROM"
+    };
+
+    if (rom_addr != 0x00000)
+        rom_init(&rom, rom_names[variant & 3], rom_addr, 0x0800, 0x7ff, 0, MEM_MAPPING_EXTERNAL);
+
+    return nvr_at_init(info);
+}
+
+static const device_config_t nvr_rtc8088_config[] = {
+  // clang-format off
+    {
+        .name           = "base",
+        .description    = "Address",
+        .type           = CONFIG_HEX16,
+        .default_string = NULL,
+        .default_int    = 0x0240,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "70H",  .value = 0x0070 },
+            { .description = "240H", .value = 0x0240 },
+            { .description = "2A0H", .value = 0x02a0 },
+            { .description = "2C0H", .value = 0x02c0 },
+            { .description = "340H", .value = 0x0340 },
+            { .description = "3A0H", .value = 0x03a0 },
+            { .description = "3C0H", .value = 0x03c0 },
+            { .description = ""                      }
+        },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "irq",
+        .description    = "IRQ",
+        .type           = CONFIG_SELECTION,
+        .default_string = NULL,
+        .default_int    = -1,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "Disabled", .value = -1 },
+            { .description = "IRQ2",     .value =  2 },
+            { .description = "IRQ5",     .value =  5 },
+            { .description = "IRQ7",     .value =  7 },
+            { .description = ""                      }
+        },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "rom",
+        .description    = "GLaTICK BIOS extension",
+        .type           = CONFIG_SELECTION,
+        .default_string = NULL,
+        .default_int    = 2,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "AT (70H, 240H, 2C0H), 24-hour",    .value = 0 },
+            { .description = "AT (70H, 240H, 2C0H), 12-hour",    .value = 1 },
+            { .description = "AT (240H, 2C0H), 24-hour",        .value = 2 },
+            { .description = "AT (240H, 2C0H), 12-hour",        .value = 3 },
+            { .description = ""                                  }
+        },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "bios_addr",
+        .description    = "BIOS address",
+        .type           = CONFIG_HEX20,
+        .default_string = NULL,
+        .default_int    = 0xcc000,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "Disabled", .value = 0x00000 },
+            { .description = "C800H",    .value = 0xc8000 },
+            { .description = "CA00H",    .value = 0xca000 },
+            { .description = "CC00H",    .value = 0xcc000 },
+            { .description = "CE00H",    .value = 0xce000 },
+            { .description = "D000H",    .value = 0xd0000 },
+            { .description = "D200H",    .value = 0xd2000 },
+            { .description = "D400H",    .value = 0xd4000 },
+            { .description = "D600H",    .value = 0xd6000 },
+            { .description = "D800H",    .value = 0xd8000 },
+            { .description = "DA00H",    .value = 0xda000 },
+            { .description = "DC00H",    .value = 0xdc000 },
+            { .description = "DE00H",    .value = 0xde000 },
+            { .description = "E000H",    .value = 0xe0000 },
+            { .description = "E200H",    .value = 0xe2000 },
+            { .description = "E400H",    .value = 0xe4000 },
+            { .description = "E600H",    .value = 0xe6000 },
+            { .description = "E800H",    .value = 0xe8000 },
+            { .description = "EA00H",    .value = 0xea000 },
+            { .description = "EC00H",    .value = 0xec000 },
+            { .description = "EE00H",    .value = 0xee000 },
+            { .description = ""                           }
+        },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+  // clang-format on
+};
+
+const device_t nvr_rtc8088_device = {
+    .name          = "RTC8088 (DS12885) ISA RTC",
+    .internal_name = "rtc8088",
+    .flags         = DEVICE_ISA | DEVICE_SIDECAR,
+    .local         = NVR_RTC8088,
+    .init          = nvr_rtc8088_init,
+    .close         = nvr_at_close,
+    .reset         = nvr_at_reset,
+    .available     = NULL,
+    .speed_changed = nvr_at_speed_changed,
+    .force_redraw  = NULL,
+    .config        = nvr_rtc8088_config
 };
