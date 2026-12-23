@@ -218,6 +218,7 @@ int cpu_dram_line_fill; /* CPU cycles a 32-byte cache-line fill from DRAM takes 
                            leadoff, set by chipsets that implement a DRAM burst timing
                            register; charged by the REP LODS loops per line read. */
 int cpu_cache_int_enabled;
+int cpu_cache_int_ken = 1; /* KEN# from the chipset: 0 holds every line out of the internal cache. */
 int cpu_cache_ext_enabled;
 int cpu_old_paging;
 int cpu_isa_speed;
@@ -5901,6 +5902,21 @@ x86_setopcodes_2386(const OpFn *opcodes, const OpFn *opcodes_0f)
 {
     x86_2386_opcodes    = opcodes;
     x86_2386_opcodes_0f = opcodes_0f;
+}
+
+/* A chipset that holds KEN# negated (Intel 430FX-TX with CC.FLCE clear) keeps
+   every line out of the internal cache whatever CR0.CD says, so code and data
+   run at bus speed. */
+void
+cpu_set_cache_int_ken(int ken)
+{
+    ken = !!ken;
+    if (ken == cpu_cache_int_ken)
+        return;
+
+    cpu_cache_int_ken     = ken;
+    cpu_cache_int_enabled = hascache && !(cr0 & (1 << 30)) && ken;
+    cpu_update_waitstates();
 }
 
 void

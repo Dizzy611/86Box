@@ -697,11 +697,15 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                         regs[0x52] = (regs[0x52] & 0x04) | (val & 0xfb);
                         cpu_cache_ext_enabled = ((val & 0x03) == 0x01);
                         cpu_update_waitstates();
+                        /* Bit 0 is FLCE: clear, KEN# stays negated and the CPU
+                           fills no line, L1 included (430FX 29051802 3.2.11). */
+                        cpu_set_cache_int_ken(val & 0x01);
                         break;
                     case INTEL_430HX:
                         regs[0x52] = val;
                         cpu_cache_ext_enabled = ((val & 0x03) == 0x01);
                         cpu_update_waitstates();
+                        cpu_set_cache_int_ken(val & 0x01);
                         break;
                     case INTEL_440FX:
                         regs[0x52] = val;
@@ -1852,6 +1856,7 @@ i4x0_close(void *priv)
     smram_del(dev->smram_low);
 
     cpu_dram_line_fill = 0;
+    cpu_set_cache_int_ken(1);
 
     free(dev);
 }
@@ -2217,6 +2222,11 @@ i4x0_init(const device_t *info)
     }
 
     pci_add_card(PCI_ADD_NORTHBRIDGE, i4x0_read, i4x0_write, dev, &dev->pci_slot);
+
+    /* CC.FLCE (52h bit 0) gates KEN#; it resets clear, so the caches stay
+       off until the BIOS sets it. */
+    if ((dev->type >= INTEL_430FX) && (dev->type <= INTEL_430TX))
+        cpu_set_cache_int_ken(dev->regs[0x52] & 0x01);
 
     if ((dev->type == INTEL_440BX) || (dev->type == INTEL_440GX))
         ecc_register(i4x0_ecc_error, dev);

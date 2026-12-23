@@ -337,7 +337,7 @@ dr_blocks_cache(void)
 
 /* dbg is a constant in the dispatch loop (exec386_dynarec_common()), so that
    with the option off the per-block test is not compiled in. */
-#define CACHE_ON_DBG(dbg) (!(cr0 & (1 << 30)) && !(cpu_state.flags & T_FLAG) && !((dbg) && cpu_dr_armed && dr_blocks_cache()))
+#define CACHE_ON_DBG(dbg) (!(cr0 & (1 << 30)) && cpu_cache_int_ken && !(cpu_state.flags & T_FLAG) && !((dbg) && cpu_dr_armed && dr_blocks_cache()))
 #define CACHE_ON()        CACHE_ON_DBG(cpu_debug_regs_486)
 
 int32_t         cycles_main = 0;
