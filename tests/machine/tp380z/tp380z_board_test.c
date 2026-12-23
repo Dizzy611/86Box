@@ -61,6 +61,7 @@ const device_t piix4e_device                  = { .name = "stub_piix4e" };
 const device_t pc873xx_device                 = { .name = "stub_pc873xx" };
 const device_t i430tx_device                  = { .name = "stub_430tx" };
 const device_t piix4_device                   = { .name = "stub_piix4" };
+const device_t piix4_b0_device                = { .name = "stub_piix4_b0" };
 int            pit_mode_word_keeps_count      = 0;
 
 /* Recorded by the init-function stubs below (380XD board group). */
@@ -577,7 +578,8 @@ test_tp380xd_mmx(void)
     mapped_count    = 0;
     last_flash_priv = NULL;
     CHECK(machine_at_tp380xd_mmx_init(&model) == 1, "380XD MMX init");
-    CHECK(added_has("stub_430tx") && added_has("stub_piix4"), "380XD MMX: 430TX and PIIX4");
+    CHECK(added_has("stub_430tx") && added_has("stub_piix4_b0") && !added_has("stub_piix4"),
+          "380XD MMX: 430TX and PIIX4 rev. 01");
     CHECK(!added_has("stub_440bx") && !added_has("stub_piix4e"), "380XD MMX: no 440BX or PIIX4E");
     CHECK(added_has("stub_pc873xx") && last_params == (uintptr_t) (PC87338 | PCX730X_02E), "380XD MMX: Super I/O at 2Eh");
     CHECK(added_has("IBM ThinkPad 380Z ASIC") && io_base_reg == 0x15e8, "380XD MMX: shared IBM ASIC at 15E8h");

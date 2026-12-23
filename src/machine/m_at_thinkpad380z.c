@@ -749,9 +749,13 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
 
     machine_at_add_kbc(model);
     /* [B] The MMX phase-1 host table (FL1 402EEh) programs an 82439TX. [I] PIIX4
-       (82371AB) is the TX's partner; its revision is unread (XD03). */
+       (82371AB) is the TX's partner; its revision is unread (XD03). [B] The SMI
+       handler reads the function 0 revision: 00h takes a path it tags A1h and
+       reads its I/O bases from function 3 20h/24h, anything else from PMBA 40h
+       and SMBBA 90h; POST skips its SMM setup when the function 3 revision is
+       00h. [I] So a nonzero stepping; 01h until the laptop is read. */
     device_add(&i430tx_device);
-    device_add(&piix4_device);
+    device_add(&piix4_b0_device);
     /* [B] POST writes the PC97338 configuration (index 52h first, then
        double writes) as on the 380Z; the PC87338 model stands in (ledger XD10). */
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));

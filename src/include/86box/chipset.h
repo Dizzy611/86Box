@@ -138,6 +138,7 @@ extern void           piix_extsmi_raise(void);
 extern const device_t piix3_device;
 extern const device_t piix3_ioapic_device;
 extern const device_t piix4_device;
+extern const device_t piix4_b0_device;
 extern const device_t piix4e_device;
 extern const device_t slc90e66_device;
 

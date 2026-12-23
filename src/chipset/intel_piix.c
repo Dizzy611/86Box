@@ -2610,6 +2610,24 @@ const device_t piix4_device = {
     .config        = NULL
 };
 
+/* 82371AB at a nonzero stepping (revision 01h on every function). piix4_device
+   gives functions 0-2 revision 00h and function 3 01h; firmware that reads the
+   stepping from function 0 (the ThinkPad 380XD's SMI handler) then takes its
+   A-step path while POST, which reads function 3, does not. */
+const device_t piix4_b0_device = {
+    .name          = "Intel 82371AB (PIIX4) rev. 01",
+    .internal_name = "piix4_b0",
+    .flags         = DEVICE_PCI,
+    .local         = 0x71100014,
+    .init          = piix_init,
+    .close         = piix_close,
+    .reset         = piix_reset,
+    .available     = NULL,
+    .speed_changed = piix_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
 const device_t piix4e_device = {
     .name          = "Intel 82371EB (PIIX4E)",
     .internal_name = "piix4e",
