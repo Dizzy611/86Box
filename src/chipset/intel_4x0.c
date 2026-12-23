@@ -123,7 +123,10 @@ i4x0_smram_handler_phase0(i4x0_t *dev)
 
     if (((dev->type == INTEL_430TX) || (dev->type >= INTEL_440BX)) && smram_enabled(dev->smram_high)) {
         tom -= (1 << 20);
-        mem_set_mem_state_smm(tom, (1 << 20), MEM_READ_INTERNAL | MEM_WRITE_INTERNAL);
+        if (dev->type == INTEL_430TX)
+            mem_set_mem_state_both(tom, (1 << 20), MEM_READ_INTERNAL | MEM_WRITE_INTERNAL);
+        else
+            mem_set_mem_state_smm(tom, (1 << 20), MEM_READ_INTERNAL | MEM_WRITE_INTERNAL);
     }
 
     /* Disable any active mappings. */
@@ -176,10 +179,19 @@ i4x0_smram_handler_phase1(i4x0_t *dev)
                 base[1] = size[1] = 0x00000000;
 
             if (size[1] != 0x00000000) {
+                /* [D] 82439TX 290559-001, 72h D_OPEN and "SMRAM address
+                   range": D_OPEN with D_LCK clear makes the extended SMRAM
+                   (high memory and TSEG) visible outside SMM. */
                 smram_enable(dev->smram_high, base[1] + (1 << 28), base[1], size[1],
-                             0, 1);
+                             (dev->type == INTEL_430TX) && ((*reg & 0x78) == 0x48), 1);
 
-                mem_set_mem_state_smm(base[1], size[1], MEM_READ_EXTANY | MEM_WRITE_EXTANY);
+                /* [D] 82439TX 290559-001, 71h TSEG_SZ: the DRAM below TOM is
+                   no longer claimed and every access to it, in SMM or not,
+                   goes to PCI; it is reached only at 10000000h + TOM - size. */
+                if (dev->type == INTEL_430TX)
+                    mem_set_mem_state_both(base[1], size[1], MEM_READ_EXTANY | MEM_WRITE_EXTANY);
+                else
+                    mem_set_mem_state_smm(base[1], size[1], MEM_READ_EXTANY | MEM_WRITE_EXTANY);
             }
         }
     } else {
@@ -1242,7 +1254,9 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                         if (!dev->smram_locked) {
                             i4x0_smram_handler_phase0(dev);
                             regs[0x71] = (regs[0x71] & 0x60) | (val & 0x9f);
-                            regs[0x71] &= (val & 0x40);
+                            /* E_SMERR (bit 6) is cleared by writing 1; the
+                               other bits written must survive. */
+                            regs[0x71] &= ~(val & 0x40);
                             i4x0_smram_handler_phase1(dev);
                         }
                         break;
