@@ -132,6 +132,8 @@ int             is286;
 int             is386;
 int             is_nec;
 int             machine;
+/* The PIIX4 Alternate Access Mode state dma.c reads; this test has no PIIX4. */
+int             alt_access, alt_access_gen;
 const machine_t machines[1];
 uint64_t        tsc;
 uint64_t        TIMER_USEC = 1ULL << 32;
