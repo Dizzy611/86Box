@@ -736,6 +736,7 @@ extern int pic_pending;
 extern int is_vpc;
 extern int soft_reset_mask;
 extern int alt_access;
+extern int alt_access_gen;
 extern int cpu_end_block_after_ins;
 
 extern uint16_t cpu_fast_off_count;

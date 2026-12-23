@@ -1441,6 +1441,38 @@ pit_read_reg(void *priv, uint8_t reg)
     return ret;
 }
 
+/* The PIIX4E's Alternate Access Mode (11.4.4, table 53, p. 265): 41h and
+   42h read their counter's status byte, and seven reads of 40h give counter
+   0's status byte, then the count register of counters 0, 1 and 2, low byte
+   first. Entering the mode starts the sequence again. The counters keep
+   counting and their own read state is left alone. */
+static uint8_t
+pit_alt_status(const ctr_t *ctr)
+{
+    return (ctr->ctrl & 0x3f) | (ctr->out ? 0x80 : 0) | (ctr->null_count ? 0x40 : 0);
+}
+
+static uint8_t
+pit_alt_read(pit_t *dev, int t)
+{
+    const ctr_t *ctr;
+    uint8_t      seq;
+
+    if (dev->alt_gen != alt_access_gen) {
+        dev->alt_gen = alt_access_gen;
+        dev->alt_seq = 0;
+    }
+    if (t)
+        return pit_alt_status(&dev->counters[t]);
+
+    seq          = dev->alt_seq;
+    dev->alt_seq = (seq + 1) % 7;
+    if (!seq)
+        return pit_alt_status(&dev->counters[0]);
+    ctr = &dev->counters[(seq - 1) >> 1];
+    return (seq & 1) ? (ctr->l & 0xff) : ((ctr->l >> 8) & 0xff);
+}
+
 static uint8_t
 pit_read(uint16_t addr, void *priv)
 {
@@ -1459,6 +1491,11 @@ pit_read(uint16_t addr, void *priv)
         case 0:
         case 1:
         case 2: /* The actual timers. */
+            if (alt_access && ((addr & 0xfffc) == 0x0040)) {
+                ret = pit_alt_read(dev, t);
+                break;
+            }
+
             ctr = &dev->counters[t];
 
             if (ctr->do_read_status) {

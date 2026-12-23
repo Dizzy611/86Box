@@ -97,6 +97,7 @@ enum {
 typedef struct tp380z_ec_t {
     pc_timer_t timer;
     pc_timer_t smbus_timer;
+    pc_timer_t mailbox_timer;
     spd_t      onboard;
     spd_t      socket;
     uint8_t    status;
@@ -302,6 +303,23 @@ tp380z_ec_transfer(void *priv)
                channel, target, protocol, regs[0x51]);
 }
 
+/* IGHT05WW 85D0 is the handler the dispatcher at 7DC8 runs for a write to
+   EC RAM 29h. The written value is a command: below 8 it jumps through the
+   table at 85EA (the commands 0 to 7 run 85E8, 85FA, 8604, 8608, 860C, 8610,
+   2852 and 2868), and whatever the value was the handler then clears 29h
+   (85E2, mov.b #0, @FAA5). The host polls 29h until it reads 0: the SMM
+   suspend handler in IGET30WW (1000:F5AE) does it after the APM suspend call
+   and spins for ever on a byte that stays set. None of the commands' effects
+   are modelled; only the acknowledgement is. The service time is unmeasured. */
+static void
+tp380z_ec_mailbox(void *priv)
+{
+    tp380z_ec_t *ec = priv;
+
+    tp380z_log("TP380Z EC: command %02X in RAM 29h acknowledged (effects not modelled)\n", ec->regs[0x29]);
+    ec->regs[0x29] = 0;
+}
+
 /* IGHT05WW 88DA and 8922 access RAM at FA7C + offset. Writes below
    E0h also schedule register-specific work via the table at 7F9E. */
 static void
@@ -333,6 +351,8 @@ tp380z_ec_register(tp380z_ec_t *ec, int write)
         if (addr == 0x50) {
             ec->regs[0x51] = 0;
             timer_set_delay_u64(&ec->smbus_timer, 100 * TIMER_USEC);
+        } else if (addr == 0x29) {
+            timer_set_delay_u64(&ec->mailbox_timer, 1000 * TIMER_USEC); /* Unmeasured. */
         } else if (addr < 0x50 && addr != 0x01 && addr != 0x3a) {
             tp380z_log("TP380Z EC: unmodelled RAM side effects %02X <- %02X\n", addr, ec->input);
         }
@@ -525,6 +545,7 @@ tp380z_asic_reset(void *priv)
 
     timer_disable(&dev->ec.timer);
     timer_disable(&dev->ec.smbus_timer);
+    timer_disable(&dev->ec.mailbox_timer);
     dev->ec.status  = 0;
     dev->ec.state   = EC_IDLE;
     dev->ec.inhibit = 0;
@@ -582,6 +603,7 @@ tp380z_asic_init(UNUSED(const device_t *info))
        and reports 8611 without it. No disconnect control is known here. */
     mouse_ps2_trackpoint_wire(1, 1);
     timer_add(&dev->ec.smbus_timer, tp380z_ec_transfer, &dev->ec, 0);
+    timer_add(&dev->ec.mailbox_timer, tp380z_ec_mailbox, &dev->ec, 0);
     timer_add(&dev->ec.timer, tp380z_ec_consume, &dev->ec, 0);
     tp380z_memory_init(&dev->ec);
     tp380z_eeprom_init(&dev->ec);
@@ -607,6 +629,7 @@ tp380z_asic_close(void *priv)
     io_removehandler(EC_SC, 1, tp380z_ec_read, NULL, NULL, tp380z_ec_write, NULL, NULL, &dev->ec);
     timer_disable(&dev->ec.timer);
     timer_disable(&dev->ec.smbus_timer);
+    timer_disable(&dev->ec.mailbox_timer);
     tp380z_eeprom_save(&dev->ec);
     spd_present = 0;
     mouse_ps2_trackpoint_wire(0, 1);

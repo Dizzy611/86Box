@@ -382,6 +382,17 @@ test_ec(void)
     ec_complete();
     CHECK(ec_read(0x50) == 0 && ec_read(0x51) == 0x90, "empty socket NACK");
     CHECK(ec_read(0x54) == 0xaa, "NACK preserves data");
+    /* IGHT05WW 85D0: a write to RAM 29h is a command the EC clears when done,
+       whatever the value; the SMM suspend handler polls it until it reads 0. */
+    for (uint8_t cmd = 0; cmd < 3; cmd++) {
+        const uint8_t val = (cmd == 0) ? 7 : (cmd == 1) ? 0 : 0x55;
+
+        ec_write(0x29, val);
+        CHECK(ec_read(0x29) == val && timer_is_enabled(&ec->mailbox_timer), "mailbox command pending");
+        timer_disable(&ec->mailbox_timer);
+        ec->mailbox_timer.callback(ec);
+        CHECK(ec_read(0x29) == 0, "EC clears the mailbox command");
+    }
     ec_send(0x66, 0xd3);
     CHECK(!ec->inhibit, "D3 releases EC pulse");
     ec_send(0x66, 0xff);
@@ -475,7 +486,7 @@ test_ec(void)
     ec_write(0x50, 7);
     ec_wb(0x66, 0x80, ec_priv);
     tp380z_asic_reset(io_priv);
-    CHECK(!timer_is_enabled(ec_timer) && !timer_is_enabled(&ec->smbus_timer), "reset cancels both timers");
+    CHECK(!timer_is_enabled(ec_timer) && !timer_is_enabled(&ec->smbus_timer) && !timer_is_enabled(&ec->mailbox_timer), "reset cancels all timers");
     CHECK(ec_rb(0x66, ec_priv) == 0 && ec_read(0x50) == 0, "reset drops pending input and transfer");
 
     /* Board seeds that let IGET30WW finish POST and boot (ledger Z26, Z27, Z29, Z30). */

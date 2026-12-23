@@ -585,6 +585,35 @@ pitf_read_reg(void *priv, uint8_t reg)
     return ret;
 }
 
+/* The PIIX4E's Alternate Access Mode, as pit_alt_read() in pit.c. This
+   core keeps no null count flag. */
+static uint8_t
+pitf_alt_status(const ctrf_t *ctr)
+{
+    return (ctr->ctrl & 0x3f) | (ctr->out ? 0x80 : 0);
+}
+
+static uint8_t
+pitf_alt_read(pitf_t *dev, int t)
+{
+    const ctrf_t *ctr;
+    uint8_t       seq;
+
+    if (dev->alt_gen != alt_access_gen) {
+        dev->alt_gen = alt_access_gen;
+        dev->alt_seq = 0;
+    }
+    if (t)
+        return pitf_alt_status(&dev->counters[t]);
+
+    seq          = dev->alt_seq;
+    dev->alt_seq = (seq + 1) % 7;
+    if (!seq)
+        return pitf_alt_status(&dev->counters[0]);
+    ctr = &dev->counters[(seq - 1) >> 1];
+    return (seq & 1) ? (ctr->l & 0xff) : ((ctr->l >> 8) & 0xff);
+}
+
 static uint8_t
 pitf_read(uint16_t addr, void *priv)
 {
@@ -605,6 +634,11 @@ pitf_read(uint16_t addr, void *priv)
         case 0:
         case 1:
         case 2: /* The actual timers. */
+            if (alt_access && ((addr & 0xfffc) == 0x0040)) {
+                ret = pitf_alt_read(dev, t);
+                break;
+            }
+
             ctr = &dev->counters[t];
 
             if (ctr->do_read_status) {

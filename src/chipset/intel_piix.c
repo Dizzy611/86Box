@@ -963,8 +963,12 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 else if (dev->type == 5)
                     fregs[addr] = val & 0x7f;
 
-                if (dev->type >= 4)
+                if (dev->type >= 4) {
+                    /* Alternate Access Mode (PIIX4E 4.1.19 bit 5; 11.4.4). */
+                    if ((val & 0x20) && !alt_access)
+                        alt_access_gen++;
                     alt_access = !!(val & 0x20);
+                }
                 break;
             case 0xb1:
                 if (val & 0x18)

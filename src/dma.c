@@ -1327,12 +1327,101 @@ dma_write(uint16_t addr, uint8_t val, void *priv)
     }
 }
 
+/* The PIIX4E's Alternate Access Mode (11.4.4, table 51, pp. 262-264), for
+   controller c (0: channels 0-3, 1: channels 4-7). The address and count
+   registers read their base values and are written in their current ones;
+   the command port reads the command, request and four mode registers in
+   turn and is written into the status register; the Write All Mask port
+   reads the masks. The request, single mask and mode ports do nothing.
+   Entering the mode starts the read sequence again. */
+static int     dma_alt_gen[2];
+static uint8_t dma_alt_seq[2];
+
+static uint8_t
+dma_alt_command_read(int c)
+{
+    uint8_t seq;
+
+    if (dma_alt_gen[c] != alt_access_gen) {
+        dma_alt_gen[c] = alt_access_gen;
+        dma_alt_seq[c] = 0;
+    }
+    seq            = dma_alt_seq[c];
+    dma_alt_seq[c] = (seq + 1) % 6;
+    switch (seq) {
+        case 0:
+            return dmaregs[c][8];
+        case 1:
+            return (dma_sw_req >> (c << 2)) & 0x0f;
+        default:
+            return dma[(c << 2) + seq - 2].mode;
+    }
+}
+
+/* The base address as the address port shows it: shifted holds word
+   addresses, as the normal paths keep them. */
+static uint8_t
+dma_alt_address_read(const dma_t *dma_c, int low, int shifted)
+{
+    const uint32_t addr = shifted ? (dma_c->ab >> 1) : dma_c->ab;
+
+    return low ? (addr & 0xff) : ((addr >> 8) & 0xff);
+}
+
+static void
+dma_alt_address_write(dma_t *dma_c, int low, int shifted, uint8_t val)
+{
+    if (shifted)
+        dma_c->ac = low ? ((dma_c->ac & 0xfffffe00 & dma_mask) | (val << 1)) :
+                          ((dma_c->ac & 0xfffe01ff & dma_mask) | (val << 9));
+    else
+        dma_c->ac = low ? ((dma_c->ac & 0xffffff00 & dma_mask) | val) :
+                          ((dma_c->ac & 0xffff00ff & dma_mask) | (val << 8));
+}
+
+static void
+dma_alt_count_write(dma_t *dma_c, int low, uint8_t val)
+{
+    dma_c->cc = low ? ((dma_c->cc & 0xff00) | val) : ((dma_c->cc & 0x00ff) | (val << 8));
+}
+
+static void
+dma_alt_status_write(int c, uint8_t val)
+{
+    const int shift = c << 2;
+
+    dma_stat = (dma_stat & ~(0x0f << shift)) | ((val & 0x0f) << shift);
+}
+
 static uint8_t
 dma_read_legacy(uint16_t addr, UNUSED(void *priv))
 {
     int     channel = (addr >> 1) & 3;
     int     count;
     uint8_t ret = (dmaregs[0][addr & 0xf]);
+
+    if (alt_access) {
+        switch (addr & 0xf) {
+            case 0:
+            case 2:
+            case 4:
+            case 6:
+                dma_wp[0] ^= 1;
+                return dma_alt_address_read(&dma[channel], dma_wp[0], dma_eisa && dma_addr_shifted(&dma[channel]));
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+                dma_wp[0] ^= 1;
+                return dma_wp[0] ? (dma[channel].cb & 0xff) : ((dma[channel].cb >> 8) & 0xff);
+            case 8:
+                return dma_alt_command_read(0);
+            case 0xf:
+                return dma_m & 0x0f;
+            default:
+                break;
+        }
+    }
 
     switch (addr & 0xf) {
         case 0:
@@ -1472,6 +1561,35 @@ dma_write_legacy(uint16_t addr, uint8_t val, UNUSED(void *priv))
     int channel = (addr >> 1) & 3;
 
     dma_log("DMA: [W] %04X = %02X\n", addr, val);
+
+    if (alt_access) {
+        switch (addr & 0xf) {
+            case 0:
+            case 2:
+            case 4:
+            case 6:
+                dma_wp[0] ^= 1;
+                dma_alt_address_write(&dma[channel], dma_wp[0], dma_eisa && dma_addr_shifted(&dma[channel]), val);
+                return;
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+                dma_wp[0] ^= 1;
+                dma_alt_count_write(&dma[channel], dma_wp[0], val);
+                return;
+            case 8:
+                dma_alt_status_write(0, val);
+                return;
+            case 9:
+            case 0xa:
+            case 0xb:
+                dma_log("DMA: [W] %04X = %02X ignored in Alternate Access Mode\n", addr, val);
+                return;
+            default:
+                break;
+        }
+    }
 
     dmaregs[0][addr & 0xf] = val;
     switch (addr & 0xf) {
@@ -1850,6 +1968,29 @@ dma16_read(uint16_t addr, UNUSED(void *priv))
 
     ret = dmaregs[1][addr & 0xf];
 
+    if (alt_access) {
+        switch (addr & 0xf) {
+            case 0:
+            case 2:
+            case 4:
+            case 6:
+                dma_wp[1] ^= 1;
+                return dma_alt_address_read(&dma[channel], dma_wp[1], !dma_ps2.is_ps2 && dma_addr_shifted(&dma[channel]));
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+                dma_wp[1] ^= 1;
+                return dma_wp[1] ? (dma[channel].cb & 0xff) : ((dma[channel].cb >> 8) & 0xff);
+            case 8:
+                return dma_alt_command_read(1);
+            case 0xf:
+                return dma_m >> 4;
+            default:
+                break;
+        }
+    }
+
     switch (addr & 0xf) {
         case 0:
         case 2:
@@ -1920,6 +2061,35 @@ dma16_write(uint16_t addr, uint8_t val, UNUSED(void *priv))
     dma_log("dma16_write(%08X, %02X)\n", addr, val);
 
     addr >>= 1;
+
+    if (alt_access) {
+        switch (addr & 0xf) {
+            case 0:
+            case 2:
+            case 4:
+            case 6:
+                dma_wp[1] ^= 1;
+                dma_alt_address_write(&dma[channel], dma_wp[1], !dma_ps2.is_ps2 && dma_addr_shifted(&dma[channel]), val);
+                return;
+            case 1:
+            case 3:
+            case 5:
+            case 7:
+                dma_wp[1] ^= 1;
+                dma_alt_count_write(&dma[channel], dma_wp[1], val);
+                return;
+            case 8:
+                dma_alt_status_write(1, val);
+                return;
+            case 9:
+            case 0xa:
+            case 0xb:
+                dma_log("dma16_write(%08X, %02X) ignored in Alternate Access Mode\n", addr, val);
+                return;
+            default:
+                break;
+        }
+    }
 
     dmaregs[1][addr & 0xf] = val;
     switch (addr & 0xf) {

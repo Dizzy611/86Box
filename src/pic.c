@@ -731,10 +731,59 @@ pic_read_ocw(uint8_t pic_id, uint8_t ocw)
     return ret;
 }
 
+/* The PIIX4E's Alternate Access Mode (11.4.4, table 54, p. 265): reads of
+   20h give the master's, then the slave's initialization and operation
+   command words; 21h and A1h read the ISR, A0h the slave's IRR. Entering
+   the mode starts the sequence again. The table lists ICW1 first, fourteen
+   reads in all. [B] The ThinkPad 380Z BIOS (IGET30WW SMM 1000:AAE0) reads
+   twelve, ICW2-ICW4 and OCW1-OCW3 of each, and writes ICW1 itself on resume:
+   follow the BIOS. [I] ICW1 is fixed on the PIIX4E's PICs. */
+static int     pic_alt_gen;
+static uint8_t pic_alt_seq;
+
+static uint8_t
+pic_alt_read(pic_t *dev, uint16_t addr)
+{
+    const pic_t *src;
+    uint8_t      seq;
+
+    if (addr & 0x0001)
+        return dev->isr;
+    if (dev == &pic2)
+        return dev->irr;
+
+    if (pic_alt_gen != alt_access_gen) {
+        pic_alt_gen = alt_access_gen;
+        pic_alt_seq = 0;
+    }
+    seq         = pic_alt_seq;
+    pic_alt_seq = (seq + 1) % 12;
+    src         = (seq < 6) ? &pic : &pic2;
+    switch (seq % 6) {
+        case 0:
+            return src->icw2;
+        case 1:
+            return src->icw3;
+        case 2:
+            return src->icw4;
+        case 3:
+            return src->imr;
+        case 4:
+            return src->ocw2;
+        default:
+            return src->ocw3;
+    }
+}
+
 uint8_t
 pic_read(uint16_t addr, void *priv)
 {
     pic_t *dev = (pic_t *) priv;
+
+    if (alt_access && ((dev == &pic) || (dev == &pic2))) {
+        dev->data_bus = pic_alt_read(dev, addr);
+        return dev->data_bus;
+    }
 
     if (shadow) {
         /* VIA PIC shadow read */
