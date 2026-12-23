@@ -1503,6 +1503,7 @@ static int
 dma_ibm5550_family(void)
 {
     return (machines[machine].init == machine_xt_ibm5550_init) ||
+           (machines[machine].init == machine_xt_ibm5550m_init) ||
            (machines[machine].init == machine_xt_ibm5535_init);
 }
 
@@ -2654,6 +2655,12 @@ dma_eisa_init(void)
 
     dma_sg_count_mask = 0x00ffffff;
     dma_eisa          = 1;
+}
+
+uint8_t
+dma_get_command(int controller)
+{
+    return dma_command[controller & 1];
 }
 
 void

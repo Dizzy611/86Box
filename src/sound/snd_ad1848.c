@@ -366,7 +366,9 @@ ad1848_read(uint16_t addr, void *priv)
                     break;
 
                 case 18 ... 19:
-                    if (ad1848->type >= AD1848_TYPE_CS4236B) {
+                    if (ad1848->line_reads_own)
+                        ret = ad1848->line_readback[ad1848->index & 1];
+                    else if (ad1848->type >= AD1848_TYPE_CS4236B) {
                         if ((ad1848->xregs[4] & 0x14) == 0x14)               /* FM remapping */
                             ret = ad1848->xregs[6 | (ad1848->index & 1)];    /* real FM volume on registers 6 and 7 */
                         else if (ad1848->wten && !(ad1848->xregs[4] & 0x08)) /* wavetable remapping */
@@ -574,6 +576,7 @@ ad1848_write(uint16_t addr, uint8_t val, void *priv)
                     break;
 
                 case 18 ... 19:
+                    ad1848->line_readback[ad1848->index & 1] = val;
                     if (ad1848->type >= AD1848_TYPE_CS4236B) {
                         if (ad1848->type >= AD1848_TYPE_CS4235) {
                             if (ad1848->xregs[18] & 0x20)              /* AUX1 remapping */
@@ -1416,6 +1419,11 @@ ad1848_poll(void *priv)
         else
             ad1848->out_r = (int16_t) ((ad1848->out_r * ad1848_vols_7bits[ad1848->regs[7] & ad1848->wave_vol_mask]) >> 16);
 
+        if (!(ad1848->adpcm_pos & 7)) { /* ADPCM counts down every 4 bytes */
+            if (ad1848->type != AD1848_TYPE_INTERWAVE || !ad1848->iw_mode3 || (ad1848->iw_mode3 && !(ad1848->regs[16] & 0x10)))
+                ad1848->count--;
+        }
+
         if (ad1848->count < 0) {
             ad1848->count     = ad1848->regs[15] | (ad1848->regs[14] << 8);
             ad1848->adpcm_pos = 0;
@@ -1427,11 +1435,6 @@ ad1848_poll(void *priv)
                 ad1848_irq(ad1848, 1);
             else
                 ad1848_irq(ad1848, 0);
-        }
-
-        if (!(ad1848->adpcm_pos & 7)) { /* ADPCM counts down every 4 bytes */
-            if (ad1848->type != AD1848_TYPE_INTERWAVE || !ad1848->iw_mode3 || (ad1848->iw_mode3 && !(ad1848->regs[16] & 0x10)))
-                ad1848->count--;
         }
     } else {
         ad1848->out_l = ad1848->out_r = 0;
@@ -1682,6 +1685,9 @@ ad1848_init(ad1848_t *ad1848, uint8_t type)
             ad1848->xregs[16] = ad1848->xregs[17] = 0;
         }
     }
+
+    ad1848->line_readback[0] = ad1848->regs[18];
+    ad1848->line_readback[1] = ad1848->regs[19];
 
     ad1848_updatefreq(ad1848);
 

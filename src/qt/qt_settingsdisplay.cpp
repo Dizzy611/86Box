@@ -14,6 +14,7 @@
  */
 #include <QDebug>
 #include <QFileDialog>
+#include <QIcon>
 #include <QMessageBox>
 #include <QStringBuilder>
 #include <QLineEdit>
@@ -55,6 +56,7 @@ extern "C" {
 SettingsDisplay::SettingsDisplay(QWidget *parent)
     : QWidget(parent)
     , ui(new Ui::SettingsDisplay)
+    , machineId(machine)
 {
     ui->setupUi(this);
 
@@ -345,6 +347,8 @@ end:
 void
 SettingsDisplay::onCurrentMachineChanged(int machineId)
 {
+    if (this->machineId != machineId && machines[machineId].init == machine_at_tp380d_init)
+        videoCard[0] = VID_INTERNAL;
     this->machineId = machineId;
 
     const QVariant currentCaptureCard = ui->comboBoxCaptureCard->currentData();
@@ -370,9 +374,11 @@ SettingsDisplay::onCurrentMachineChanged(int machineId)
     updateCaptureCardConfigure();
 
 
-    ui->labelCaptureCard->setVisible(machine_has_bus(machineId, MACHINE_BUS_PCI) > 0);
-    ui->comboBoxCaptureCard->setVisible(machine_has_bus(machineId, MACHINE_BUS_PCI) > 0);
-    ui->pushButtonConfigureCaptureCard->setVisible(machine_has_bus(machineId, MACHINE_BUS_PCI) > 0);
+    const bool hasPci = machine_has_bus(machineId, MACHINE_BUS_PCI) > 0;
+    ui->widgetCaptureCard->setVisible(hasPci);
+    ui->labelCaptureCard->setVisible(hasPci);
+    ui->comboBoxCaptureCard->setVisible(hasPci);
+    ui->pushButtonConfigureCaptureCard->setVisible(hasPci);
     updateCaptureCardConfigure();
     updateVideoSelectors();
 }
@@ -453,9 +459,22 @@ SettingsDisplay::configureVideoCard(int slot)
 void
 SettingsDisplay::updateVideoInputVisibility()
 {
+    const bool hasPci  = machine_has_bus(machineId, MACHINE_BUS_PCI) > 0;
     const bool capable = selectedCaptureCard() != CAPTURE_CARD_NONE ||
                          video_input_vm_is_capable(machineId, videoCard);
+    const bool showTab = hasPci || capable;
+    auto      *tabs    = ui->tabWidgetDisplay;
+    const int  tabIdx  = tabs->indexOf(ui->tabVideoInput);
+
     ui->groupBoxVideoInput->setVisible(capable);
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    tabs->setTabVisible(tabIdx, showTab);
+#else
+    if (!showTab && (tabIdx >= 0))
+        tabs->removeTab(tabIdx);
+    else if (showTab && (tabIdx < 0))
+        tabs->addTab(ui->tabVideoInput, QIcon(QStringLiteral(":/settings/qt/icons/video_input.ico")), tr("Video input"));
+#endif
 }
 
 void
@@ -730,6 +749,15 @@ SettingsDisplay::isLightPenUsable()
     return std::any_of(std::begin(videoCard), std::end(videoCard), [](int card) {
         const char *name = video_get_internal_name(card);
         return name && (!strcmp(name, "cga") || !strcmp(name, "plantronics"));
+    });
+}
+
+bool
+SettingsDisplay::isEgaLightPenUsable()
+{
+    return std::any_of(std::begin(videoCard), std::end(videoCard), [](int card) {
+        const char *name = video_get_internal_name(card);
+        return name && !strcmp(name, "ega");
     });
 }
 
