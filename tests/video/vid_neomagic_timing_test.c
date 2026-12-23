@@ -188,6 +188,29 @@ test_panel_retrace(void)
     CHECK(neomagic_status(&dev, 0x39) == 0x39);
 }
 
+/* The stream, scanout, retrace and frame-rate model is the NM2093's (380D
+   measurements). The NM2160 and NM2200 keep the earlier posted-write model and
+   the CRTC status until their laptops are measured. */
+static void
+test_other_chips(void)
+{
+    static const int models[] = { NEOMAGIC_NM2160, NEOMAGIC_NM2200 };
+
+    for (unsigned i = 0; i < sizeof(models) / sizeof(models[0]); i++) {
+        int pw, ph, sw, sh;
+
+        setup(640, 3);
+        dev.model = models[i];
+        neomagic_vram_read_timing(&dev.svga, 0, 4, 1);
+        CHECK(!dev.read_done);
+        dev.panel_retrace_end = now + 1000; /* as if a retrace pulse were running */
+        CHECK(neomagic_status(&dev, 0x31) == 0x31 && neomagic_status(&dev, 0x39) == 0x39);
+        dev.panel_scaling = 1;
+        dev.svga.vdisp    = 480;
+        CHECK(!neomagic_overlay_stretch(&dev.svga, &pw, &ph, &sw, &sh));
+    }
+}
+
 int
 main(void)
 {
@@ -195,5 +218,6 @@ main(void)
     test_turnaround();
     test_scanout();
     test_panel_retrace();
+    test_other_chips();
     return 0;
 }

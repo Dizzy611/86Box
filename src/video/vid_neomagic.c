@@ -435,10 +435,10 @@ neomagic_read_service(const neomagic_t *dev, uint64_t now, unsigned int width)
 }
 
 /*
- * The posted-write model the NM2200 keeps until that chip has been measured [I]
- * (the ThinkPad 380Z). It is the earlier fit to the 380D's T6b runs, before the
- * consolidated stream, scanout and LCD retrace model below, which is the
- * NM2093's alone [M: 380D].
+ * The posted-write model the NM2160 and NM2200 keep until those chips have been
+ * measured [I] (the ThinkPad 380XD and 380Z). It is the earlier fit to the 380D's
+ * T6b runs, before the consolidated stream, scanout and LCD retrace model below,
+ * which is the NM2093's alone [M: 380D].
  */
 static void
 neomagic_vram_read_timing_legacy(svga_t *svga, uint32_t addr, unsigned int width, int linear)
@@ -518,7 +518,7 @@ neomagic_vram_write_timing_legacy(svga_t *svga, uint32_t addr, unsigned int widt
 static void
 neomagic_vram_read_timing(svga_t *svga, uint32_t addr, unsigned int width, int linear)
 {
-    if (((const neomagic_t *) svga->priv)->model == NEOMAGIC_NM2200) {
+    if (((const neomagic_t *) svga->priv)->model != NEOMAGIC_NM2093) {
         neomagic_vram_read_timing_legacy(svga, addr, width, linear);
         return;
     }
@@ -592,7 +592,7 @@ neomagic_vram_read_timing(svga_t *svga, uint32_t addr, unsigned int width, int l
 static int
 neomagic_vram_write_timing(svga_t *svga, uint32_t addr, unsigned int width, int linear, int base_cost)
 {
-    if (((const neomagic_t *) svga->priv)->model == NEOMAGIC_NM2200)
+    if (((const neomagic_t *) svga->priv)->model != NEOMAGIC_NM2093)
         return neomagic_vram_write_timing_legacy(svga, addr, width, linear, base_cost);
     neomagic_t    *dev     = svga->priv;
     const uint64_t now     = cpu_bus_timestamp();
@@ -1188,8 +1188,8 @@ neomagic_vsync(svga_t *svga)
 static uint8_t
 neomagic_status(const neomagic_t *dev, uint8_t status)
 {
-    /* The LCD retrace pulse is the NM2093's [M: 380D]; the NM2200 keeps the CRTC status. */
-    if (dev->model == NEOMAGIC_NM2200 || !(dev->gr[0x20] & 0x02))
+    /* The LCD retrace pulse is the NM2093's [M: 380D]; the other chips keep the CRTC status. */
+    if (dev->model != NEOMAGIC_NM2093 || !(dev->gr[0x20] & 0x02))
         return status;
 
     return (status & ~0x08) | ((cpu_bus_timestamp() < dev->panel_retrace_end) ? 0x08 : 0);
@@ -1367,13 +1367,15 @@ neomagic_ceil_div(int64_t a, int64_t b)
    640-wide destination on the 800x600 panel) while the destination rectangle
    stays in desktop coordinates. The panel copy replicates one desktop pixel
    over the panel pixels that map to it, so sample the overlay at the first
-   panel pixel and line of each desktop pixel. Same conditions as the copy. */
+   panel pixel and line of each desktop pixel. Same conditions as the copy.
+   Seen with the 380D's driver on the NM2093 only; the other chips keep the
+   desktop-pixel step until their drivers are checked [I]. */
 static int
 neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
 {
     neomagic_t *dev = svga->priv;
 
-    if (!dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
+    if (dev->model != NEOMAGIC_NM2093 || !dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
         return 0;
     neomagic_panel_size(dev->model, dev->panel_id, pw, ph);
     *sw = svga->hdisp;
@@ -2921,9 +2923,10 @@ neomagic_vclk(const neomagic_t *dev, svga_t *svga)
      * is what the 800x600 VBIOS timings give (1056x628 at 40.09 MHz). Set the
      * dot clock so the frame, as the CRTC programs it, lasts one panel frame.
      * The line time here is the one svga_recalctimings() derives, including
-     * the doubling for SR01 bit 3.
+     * the doubling for SR01 bit 3. The NM2093's panel only: the other chips
+     * keep the CRTC timings until their panels are measured [I].
      */
-    if (dev->gr[0x20] & 0x02) {
+    if (dev->model == NEOMAGIC_NM2093 && (dev->gr[0x20] & 0x02)) {
         const double dots = (double) svga->htotal * svga->char_width * ((svga->seqregs[1] & 8) ? 2.0 : 1.0) * svga->vtotal;
 
         if (dots > 0.0)
@@ -3089,8 +3092,8 @@ neomagic_recalctimings(svga_t *svga)
             svga->dots_per_clock >>= 1;
         }
     }
-    /* Scanout contention is fitted to the 380D; the NM2200 has none until it is measured [I]. */
-    if (dev->model != NEOMAGIC_NM2200)
+    /* Scanout contention is fitted to the 380D; the other chips have none until measured [I]. */
+    if (dev->model == NEOMAGIC_NM2093)
         neomagic_update_scanout_timing(dev, svga, dot_freq);
 }
 
@@ -3204,7 +3207,7 @@ neomagic_in(uint16_t addr, void *priv)
                      * VBIOS senses through CR25 bit 5 instead, so this is the
                      * NM2093's only [M: 380D].
                      */
-                    if (dev->model != NEOMAGIC_NM2200 && !(dev->gr[0x18] & 0x08))
+                    if (dev->model == NEOMAGIC_NM2093 && !(dev->gr[0x18] & 0x08))
                         return (svga->crtc[0x27] & ~0x02) | (dev->monitor ? 0x00 : 0x02);
                     break;
                 case 0x8f:
@@ -3269,7 +3272,7 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
                     break;
                 case 0x15:
                     /* A bank switch ends the NM2093's write stream. */
-                    if (dev->model == NEOMAGIC_NM2200)
+                    if (dev->model != NEOMAGIC_NM2093)
                         dev->vram_write_deadline = 0;
                     else
                         neomagic_end_stream(dev);
@@ -3810,9 +3813,9 @@ neomagic_init(const device_t *info)
               neomagic_inb_timed, neomagic_outb_timed, neomagic_cursor_draw, neomagic_overlay_draw);
     dev->svga.vram_max           = dev->vram_size;
     dev->svga.decode_mask        = dev->decode_mask;
-    /* The LCD retrace pulse is the NM2093's, measured on the 380D; the NM2200 keeps
-       the CRTC status path until it is measured [I]. */
-    if (dev->model != NEOMAGIC_NM2200)
+    /* The LCD retrace pulse is the NM2093's, measured on the 380D; the other chips
+       keep the CRTC status path until they are measured [I]. */
+    if (dev->model == NEOMAGIC_NM2093)
         dev->svga.vsync_callback = neomagic_vsync;
     dev->svga.panel_blit         = neomagic_panel_blit;
     dev->svga.adv_flags |= FLAG_CHAIN2_LATCH | FLAG_NM_WIDE_READ;
