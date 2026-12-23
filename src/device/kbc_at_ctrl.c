@@ -674,13 +674,13 @@ kbc_scan_aux_ps2(atkbc_t *dev)
    (output buffer full or interface disabled) reaches the watcher and is lost
    to the controller.
 
-   In suspend to RAM the controller, which runs on the main power, has no
-   power at all, while the devices may run on standby power: whatever they
-   send reaches the watcher alone. */
+   In suspend to RAM a controller that runs on the main power has no power
+   at all, while the devices may run on standby power: whatever they send
+   reaches the watcher alone. */
 static void
 kbc_at_wire_takeover(atkbc_t *dev)
 {
-    const int unpowered = !!(acpi_sleeping & SUS_NVR);
+    const int unpowered = (acpi_sleeping & SUS_NVR) && !(dev->flags & KBC_FLAG_STANDBY_POWER);
 
     switch (dev->state) {
         default:
@@ -2953,9 +2953,10 @@ kbc_at_reset(void *priv)
 {
     atkbc_t *dev = (atkbc_t *) priv;
 
-    /* The ThinkPad keyboard controller stays powered to detect Fn during
-       suspend. The resume BIOS leaves its PS/2 port enables in place. */
-    if (acpi_external_resume)
+    /* A controller on standby power, like the ThinkPad's, stays powered to
+       detect Fn during suspend: the reset that ends the sleep leaves it alone.
+       The resume BIOS leaves its PS/2 port enables and command byte in place. */
+    if (acpi_external_resume && (dev->flags & KBC_FLAG_STANDBY_POWER))
         return;
 
     timer_disable(&dev->kbc_irq_timer);

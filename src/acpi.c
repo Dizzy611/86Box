@@ -3086,6 +3086,10 @@ acpi_wake_now(acpi_t *dev)
     dev->wake_pending = 0;
     acpi_sleeping     = 0;
 
+    /* What stayed powered through the sleep keeps its state through these
+       resets (acpi_external_resume). */
+    acpi_external_resume = 1;
+
     if (sus_typ & SUS_RESET_PCI) {
         const acpi_regs_t regs    = dev->regs;
         const int         rtc_sts = acpi_rtc_status;
@@ -3115,6 +3119,8 @@ acpi_wake_now(acpi_t *dev)
 
     if (sus_typ & SUS_RESET_CPU)
         resetx86();
+
+    acpi_external_resume = 0;
 
     acpi_log("ACPI: woke from SLP_TYP %i (PM1 status %04X)\n", dev->sleep_typ,
              dev->regs.pmsts | (acpi_rtc_status ? RTC_STS : 0));
