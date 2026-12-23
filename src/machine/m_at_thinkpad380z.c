@@ -6,7 +6,9 @@
  *
  *          This file is part of the 86Box distribution.
  *
- *          Implementation of the IBM ThinkPad 380Z (2635).
+ *          Implementation of the IBM ThinkPad 380Z (2635) and of the
+ *          ThinkPad 380XD (2635) Pentium MMX board, which shares its IBM
+ *          ASIC, EC, PIIX4 and slot layout with the 380Z [B].
  *
  *          Board bring-up: Intel 440BX (no AGP, 8086:7192),
  *          Intel PIIX4E (00:06.0..3), onboard NeoMagic NM2200 (00:03.0),
@@ -129,6 +131,7 @@ tp380z_memory_init(tp380z_ec_t *ec)
 
     /* Provisional 3.3V 60 ns 64-bit EDO geometry. No module dump yet. */
     switch (mem_size) {
+        case 40 * 1024:
         case 48 * 1024:
         case 64 * 1024:
         case 96 * 1024:
@@ -145,8 +148,8 @@ tp380z_memory_init(tp380z_ec_t *ec)
     edo->bytes_used     = 128;
     edo->spd_size       = 8;
     edo->mem_type       = SPD_TYPE_EDO;
-    edo->row_bits       = slot->row1 == 64 ? 13 : 12;
-    edo->col_bits       = slot->row1 == 16 ? 9 : 10;
+    edo->row_bits       = (slot->row1 == 64) ? 13 : ((slot->row1 == 8) ? 11 : 12);
+    edo->col_bits       = (slot->row1 == 16 || slot->row1 == 8) ? 9 : 10;
     edo->banks          = slot->row2 ? 2 : 1;
     edo->data_width_lsb = 64;
     edo->signal_level   = SPD_SIGNAL_LVTTL;
@@ -698,6 +701,63 @@ machine_at_tp380z_init(const machine_t *model)
     device_add(&tp380z_asic_device);
 
     tp380z_log("TP380Z: PCI slots registered (00=440BX, 02=PCI1250A, 03=NM2200, 06=PIIX4E)\n");
+
+    return ret;
+}
+
+/* IBM ThinkPad 380XD, Pentium MMX board (ICET31WW, planar ID 2Ch). The MMC-1
+   module carries the 430TX; the system board is the 380Z's family [B]: IBM ASIC
+   at 15E8h-15EFh with the same flash paging (E065, index 00h), EC at 62h/66h
+   with the same SPD-over-EC code, PIIX4 at 00:06 (PM base EF00h). The EC and
+   ASIC reset values are the 380Z's, derived from its H8 (IGHT05WW); the XD's H8
+   is a different image and has not been read, and ASIC index 04h on an XD is
+   unread (ledger XD14, XD22). */
+int
+machine_at_tp380xd_mmx_init(const machine_t *model)
+{
+    int ret;
+
+    /* Unmodified 512 KiB ICET31WW flash ($0028000.FL1); file offset = flash offset [B]. */
+    ret = bios_load_linear("roms/machines/tp380xd/icet31ww.bin",
+                           0x00080000, 524288, 0);
+
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+
+    /* [I] PIIX4 behaviour, as on the 380Z: a counter keeps counting over a
+       mode word with no count. */
+    pit_mode_word_keeps_count = 1;
+
+    /* [B] Bus 0 topology and routing from the runtime $PIR table (F000 module
+       50890, built at B270h): 02.0/.1 CardBus INTA/INTB on links 60h/61h,
+       03.0 NM2160 INTA on 60h, 06.x PIIX4 (USB INTD on 63h). Device 07 (CB70/71
+       in the DSDT, links 60h/61h) is not populated on the system board. */
+    pci_init(PCI_CONFIG_TYPE_1);
+    pci_register_slot(0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0, 0);
+    pci_register_slot(0x02, PCI_CARD_NORMAL,      1, 2, 0, 0);
+    pci_register_slot(0x03, PCI_CARD_VIDEO,       1, 0, 0, 0);
+    pci_register_slot(0x06, PCI_CARD_SOUTHBRIDGE, 1, 0, 0, 4);
+
+    if (gfxcard[0] == VID_INTERNAL)
+        device_add(machine_get_vid_device(machine));
+    if (sound_card_current[0] == SOUND_INTERNAL)
+        device_add(machine_get_snd_device(machine));
+    if (pcmcia_enabled && pcmcia_controller_is_internal(pcmcia_controller_type))
+        device_add(machine_get_pcmcia_device(machine));
+
+    machine_at_add_kbc(model);
+    /* [B] The MMX phase-1 host table (FL1 402EEh) programs an 82439TX. [I] PIIX4
+       (82371AB) is the TX's partner; its revision is unread (XD03). */
+    device_add(&i430tx_device);
+    device_add(&piix4_device);
+    /* [B] POST writes the PC97338 configuration (index 52h first, then
+       double writes) as on the 380Z; the PC87338 model stands in (ledger XD10). */
+    device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
+    device_add(&tp380z_asic_device);
+
+    tp380z_log("TP380XD: PCI slots registered (00=430TX, 02=PCI1250A, 03=NM2160, 06=PIIX4)\n");
 
     return ret;
 }

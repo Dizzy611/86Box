@@ -1778,6 +1778,7 @@ extern int             machine_at_m790mr_init(const machine_t *);
 
 /* m_at_thinkpad380z.c */
 extern int             machine_at_tp380z_init(const machine_t *);
+extern int             machine_at_tp380xd_mmx_init(const machine_t *);
 
 /* m_at_misc.c */
 extern int             machine_at_vpc2007_init(const machine_t *);

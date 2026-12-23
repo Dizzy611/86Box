@@ -28779,6 +28779,58 @@ const machine_t machines[] = {
         .pcmcia_device            = &pcic_pci1250a_device,
         .aliases                  = { "IBM 2635-380Z", "" }
     },
+    /* ThinkPad 380XD, Pentium MMX board (ICET31WW): the 380Z's board family
+       with the MMC-1 module's 430TX, PIIX4 and the NM2160. 32 MiB onboard EDO
+       plus one 144-pin EDO slot (8, 16, 32 or 64 MiB). */
+    {
+        .name              = "[i430TX] IBM ThinkPad 380XD (Pentium MMX)",
+        .internal_name     = "tp380xd_mmx",
+        .type              = MACHINE_TYPE_MISC,
+        .chipset           = MACHINE_CHIPSET_INTEL_430TX,
+        .init              = machine_at_tp380xd_mmx_init,
+        .p1_handler        = machine_generic_p1_handler,
+        .gpio_handler      = NULL,
+        .available_flag    = MACHINE_AVAILABLE,
+        .gpio_acpi_handler = NULL,
+        .cpu               = {
+            .package     = CPU_PKG_MMC1,
+            .block       = CPU_BLOCK_NONE,
+            .min_bus     = 66666667,
+            .max_bus     = 66666667,
+            .min_voltage = 1800,
+            .max_voltage = 1800,
+            .min_multi   = 3.5,
+            .max_multi   = 4.0
+        },
+        .bus_flags = MACHINE_PS2_PCI | MACHINE_BUS_USB | MACHINE_BUS_PCMCIA,
+        .flags     = MACHINE_IDE_DUAL | MACHINE_VIDEO | MACHINE_SOUND | MACHINE_SOUND_FIXED | MACHINE_APM | MACHINE_ACPI | MACHINE_USB,
+        .ram       = {
+            .min   = 32768,
+            .max   = 98304,
+            .step  = 8192,
+            .sizes = (const uint32_t[]) { 32768, 40960, 49152, 65536, 98304, 0 }
+        },
+        .nvrmask                  = 255,
+        .jumpered_ecp_dma         = 0,
+        .default_jumpered_ecp_dma = -1,
+        .kbc_device               = &kbc_at_device,
+        .kbc_params               = KBC_VEN_IBM,
+        .nvr_device               = NULL,
+        .nvr_params               = 0x00000000,
+        .sio_device               = NULL,
+        .sio_params               = 0x00000000,
+        .kbc_p1                   = 0x00000cf0,
+        .gpio                     = 0xffffffff,
+        .gpio_acpi                = 0xffffffff,
+        .device                   = NULL,
+        .kbd_device               = NULL,
+        .fdc_device               = NULL,
+        .vid_device               = &neomagic_nm2160_onboard_device,
+        .snd_device               = &cs4237b_onboard_device,
+        .net_device               = NULL,
+        .pcmcia_device            = &pcic_pci1250a_device,
+        .aliases                  = { "IBM 2635-380XD", "" }
+    },
 
     {
         .name              = NULL,

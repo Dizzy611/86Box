@@ -59,6 +59,18 @@ int             flushmmucache_calls    = 0;
 const device_t i440bx_no_agp_device           = { .name = "stub_440bx" };
 const device_t piix4e_device                  = { .name = "stub_piix4e" };
 const device_t pc873xx_device                 = { .name = "stub_pc873xx" };
+const device_t i430tx_device                  = { .name = "stub_430tx" };
+const device_t piix4_device                   = { .name = "stub_piix4" };
+int            pit_mode_word_keeps_count      = 0;
+
+/* Recorded by the init-function stubs below (380XD board group). */
+static int         stub_bios_ret;
+static char        stub_bios_path[256];
+static const char *added[16];
+static int         added_count;
+static int         slots[8][6];
+static int         slot_count;
+static uintptr_t   last_params;
 
 static const char *stub_nvr_name = "tp380z_unit_test";
 
@@ -143,9 +155,22 @@ const device_t *machine_get_vid_device(int m) { (void) m; return NULL; }
 const device_t *machine_get_snd_device(int m) { (void) m; return NULL; }
 const device_t *machine_get_pcmcia_device(int m) { (void) m; return NULL; }
 int pcmcia_controller_is_internal(int c) { (void) c; return 0; }
-int bios_load(const char *fn1, const char *fn2, uint32_t addr, int sz, int flags, int off) { (void) fn1; (void) fn2; (void) addr; (void) sz; (void) flags; (void) off; return 0; }
+int bios_load(const char *fn1, const char *fn2, uint32_t addr, int sz, int flags, int off)
+{
+    (void) fn2; (void) addr; (void) sz; (void) flags; (void) off;
+    snprintf(stub_bios_path, sizeof(stub_bios_path), "%s", fn1 ? fn1 : "");
+    return stub_bios_ret;
+}
 void pci_init(int flags) { (void) flags; }
-void pci_register_bus_slot(int bus, int card, int type, int inta, int intb, int intc, int intd) { (void) bus; (void) card; (void) type; (void) inta; (void) intb; (void) intc; (void) intd; }
+void pci_register_bus_slot(int bus, int card, int type, int inta, int intb, int intc, int intd)
+{
+    if (slot_count < 8) {
+        const int v[6] = { bus, card, type, inta, intb, intc };
+        memcpy(slots[slot_count], v, sizeof(v));
+        slots[slot_count][5] = intd + (intc << 8);
+        slot_count++;
+    }
+}
 FILE *nvr_fopen(char *str, char *mode) { (void) str; (void) mode; errno = ENOENT; return NULL; }
 void flushmmucache(void) { flushmmucache_calls++; }
 
@@ -239,13 +264,21 @@ void io_removehandler(uint16_t base, uint16_t size,
 
 void *device_add(const device_t *d)
 {
+    if (added_count < 16)
+        added[added_count++] = d->name;
     void *p = d->init ? d->init(d) : NULL;
     if (d->local == 32) /* FLAG_PAGED */
         last_flash_priv = p;
     return p;
 }
 
-void *device_add_params(const device_t *d, void *params) { (void) d; (void) params; return NULL; }
+void *device_add_params(const device_t *d, void *params)
+{
+    if (added_count < 16)
+        added[added_count++] = d->name;
+    last_params = (uintptr_t) params;
+    return NULL;
+}
 
 #include "../../../src/mem/intel_flash.c"
 #include "../../../src/machine/m_at_thinkpad380z.c"
@@ -447,7 +480,7 @@ test_ec(void)
     ec_send(0x62, 0x49);
     ec_wb(0x66, 0x81, ec_priv);
     CHECK(ec_rb(0x62, ec_priv) == 5, "pending output survives a busy write");
-    for (int mb = 16; mb <= 128; mb *= 2) {
+    for (int mb = 8; mb <= 128; mb *= 2) {
         mem_size = (32 + mb) * 1024;
         tp380z_memory_init(ec);
         CHECK(spd_modules[0]->row1 == 32 && spd_modules[0]->row2 == 0, "single onboard rank");
@@ -511,6 +544,67 @@ test_ec(void)
     ec_complete();
     CHECK(ec_read(0x51) == 0x80 && ec_read(0x54) == 0x7f, "new EEPROM startup list selects the BIOS default");
     mem_size = 32768;
+}
+
+static int
+added_has(const char *name)
+{
+    for (int i = 0; i < added_count; i++)
+        if (!strcmp(added[i], name))
+            return 1;
+    return 0;
+}
+
+/* Group 3: 380XD Pentium MMX board. Its own ROM, the 430TX and PIIX4, the
+   $PIR slot routing and the shared ASIC/EC; a missing ROM adds nothing. */
+static void
+test_tp380xd_mmx(void)
+{
+    machine_t model = { 0 };
+
+    added_count = slot_count = 0;
+    stub_bios_ret = 0;
+    pit_mode_word_keeps_count = 0;
+    CHECK(machine_at_tp380xd_mmx_init(&model) == 0, "380XD MMX: missing ROM fails");
+    CHECK(!strcmp(stub_bios_path, "roms/machines/tp380xd/icet31ww.bin"), "380XD MMX loads ICET31WW");
+    CHECK(added_count == 0 && slot_count == 0, "380XD MMX: missing ROM adds no devices");
+
+    bios_only = 1;
+    stub_bios_ret = 1;
+    CHECK(machine_at_tp380xd_mmx_init(&model) == 1 && added_count == 0, "380XD MMX: bios_only stops after the ROM");
+    bios_only = 0;
+
+    mapped_count    = 0;
+    last_flash_priv = NULL;
+    CHECK(machine_at_tp380xd_mmx_init(&model) == 1, "380XD MMX init");
+    CHECK(added_has("stub_430tx") && added_has("stub_piix4"), "380XD MMX: 430TX and PIIX4");
+    CHECK(!added_has("stub_440bx") && !added_has("stub_piix4e"), "380XD MMX: no 440BX or PIIX4E");
+    CHECK(added_has("stub_pc873xx") && last_params == (uintptr_t) (PC87338 | PCX730X_02E), "380XD MMX: Super I/O at 2Eh");
+    CHECK(added_has("IBM ThinkPad 380Z ASIC") && io_base_reg == 0x15e8, "380XD MMX: shared IBM ASIC at 15E8h");
+    CHECK(pit_mode_word_keeps_count == 1, "380XD MMX: PIIX4 counter keeps counting over a mode word");
+    CHECK(slot_count == 4, "380XD MMX: four bus 0 slots");
+    {
+        static const int exp[4][6] = {
+            { 0, 0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0 },
+            { 0, 0x02, PCI_CARD_NORMAL,      1, 2, 0 },
+            { 0, 0x03, PCI_CARD_VIDEO,       1, 0, 0 },
+            { 0, 0x06, PCI_CARD_SOUTHBRIDGE, 1, 0, 4 }
+        };
+        for (int i = 0; i < 4 && i < slot_count; i++) {
+            CHECK(slots[i][1] == exp[i][1] && slots[i][2] == exp[i][2], "380XD MMX: slot device and type");
+            CHECK(slots[i][3] == exp[i][3] && slots[i][4] == exp[i][4] && slots[i][5] == exp[i][5],
+                  "380XD MMX: slot routing follows $PIR");
+        }
+    }
+    check_bank(3, "380XD MMX: reset maps flash bank 60000h");
+    io_wb(0x15ee, 0x00, io_priv);
+    io_wb(0x15ef, 0x01, io_priv);
+    check_bank(2, "380XD MMX: E065 selector 1 maps bank 40000h");
+    CHECK(ec_ports, "380XD MMX: EC at 62h/66h");
+
+    tp380z_asic_device.close(io_priv);
+    intel_flash_bxt_paged_device.close(last_flash_priv);
+    CHECK(!ec_ports && io_rb == NULL, "380XD MMX: board devices released");
 }
 
 int
@@ -634,6 +728,8 @@ main(void)
     CHECK(!ec_ports && !spd_present, "EC ports and row layout released");
     CHECK(io_rb == NULL && io_wb == NULL, "asic close removes IO handler");
     intel_flash_bxt_paged_device.close(last_flash_priv);
+
+    test_tp380xd_mmx();
     free(rom);
 
     if (fails) {
