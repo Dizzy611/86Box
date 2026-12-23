@@ -171,6 +171,7 @@ typedef struct neomagic_t {
     uint8_t         model;
     uint8_t         gr_a1_clock;
     uint8_t         panel_id;
+    uint8_t         panel_strap;
     uint8_t         panel_scaling;
     uint8_t         monitor; /* An external monitor is attached. */
     bitmap_t       *panel_buf;
@@ -3141,7 +3142,13 @@ neomagic_in(uint16_t addr, void *priv)
                      * Panel ID straps on bits 2-0: the IBM VBIOS reads them when the
                      * system BIOS does not answer INT 15h 5F40h. It sets GR17 bit 3
                      * first, but a physical 380D returns them with the bit clear too.
+                     * The 380Z system BIOS answers 5F40h itself and compares the
+                     * whole byte: only 0Ch and 0Dh select an XGA panel, so the
+                     * NM2200 strap carries bit 3 as well [B]. Which bits are
+                     * straps on the real chip is not measured.
                      */
+                    if (dev->model == NEOMAGIC_NM2200)
+                        return (svga->crtc[0x2e] & ~0x0f) | dev->panel_strap;
                     return (svga->crtc[0x2e] & ~0x07) | dev->panel_id;
                 case 0x27:
                     /*
@@ -3656,7 +3663,8 @@ neomagic_init_panel(neomagic_t *dev, const device_context_t *context)
     if (device_get_config_int("ddc_monitor"))
         dev->ddc = ddc_init(i2c_gpio_get_bus(dev->i2c));
     dev->monitor       = device_get_config_int("ddc_monitor");
-    dev->panel_id      = device_get_config_int("panel") & 0x07;
+    dev->panel_strap   = device_get_config_int("panel") & 0x0f;
+    dev->panel_id      = dev->panel_strap & 0x07;
     dev->panel_scaling = device_get_config_int("panel_scaling");
     if (dev->model == NEOMAGIC_NM2093 && device_get_config_int("panel_dstn"))
         dev->dstn = neomagic_dstn_create(dev->panel_id);
@@ -3900,9 +3908,12 @@ const device_t neomagic_nm2093_onboard_device = {
    Not registered in neomagic_devices[] (no DSTN) or vid_table.c (onboard only).
  */
 /*
-   NM2200 panel ID straps from 60020.bin (0xA7B6 / strings 0xA815..0xB0C9) [B].
-   Default 4 (1024x768 Color 36-bit XGA TFT) is provisional until physical 380Z
-   CR2E/5F40h measurement.
+   NM2200 panel straps, as read from CR2E bits 3-0. The VBIOS uses bits 2-0 as
+   the panel ID (60020.bin 0xA7B6 / strings 0xA815..0xB0C9) [B]. The 380Z
+   system BIOS 5F40h hook (60020.bin 0xC0EB) maps the whole byte instead:
+   0Ch to XGA TFT, 0Dh to XGA DSTN, anything else to SVGA TFT [B]. Default 0Ch
+   (VBIOS ID 4, Color 36-bit XGA TFT; 1024x768 on the 380Z) is inferred until
+   the physical 380Z CR2E is measured.
  */
 #define NEOMAGIC_NM2200_PANEL_CONFIG \
     { \
@@ -3910,7 +3921,7 @@ const device_t neomagic_nm2093_onboard_device = {
         .description    = "Panel ID", \
         .type           = CONFIG_SELECTION, \
         .default_string = NULL, \
-        .default_int    = 4, \
+        .default_int    = 0x0c, \
         .file_filter    = NULL, \
         .spinner        = { 0 }, \
         .selection      = { \
@@ -3922,6 +3933,8 @@ const device_t neomagic_nm2093_onboard_device = {
             { .description = "5: Color SVGA TFT",         .value = 5 }, \
             { .description = "6: Color 18-bit SVGA TFT",  .value = 6 }, \
             { .description = "7: Color 16-bit SVGA DSTN", .value = 7 }, \
+            { .description = "0Ch: 380Z XGA TFT",         .value = 0x0c }, \
+            { .description = "0Dh: 380Z XGA DSTN",        .value = 0x0d }, \
             { .description = "" } \
         }, \
         .bios           = { { 0 } } \

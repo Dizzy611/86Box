@@ -1518,6 +1518,19 @@ test_group8_b5_registers_and_device(neomagic_t *nm22, neomagic_t *nm20)
         neomagic_panel_size(NEOMAGIC_NM2093, pid, &pw, &ph);
         CHECK(pw == exp_2093[pid][0] && ph == exp_2093[pid][1]);
     }
+
+    /* 5. CR2E panel strap: the NM2200 carries bit 3 (380Z 5F40h hook), the NM2093 bits 2-0. */
+    mock_cfg_panel = 0x0c;
+    mock_cfg_bios  = "380z";
+    neomagic_t *nm22_xga = neomagic_init(&neomagic_nm2200_onboard_device);
+    CHECK(nm22_xga != NULL);
+    neomagic_out(0x3c2, 0x03, nm22_xga); /* colour CRTC at 3D4h */
+    gr_write(nm22_xga, 0x09, 0x26);
+    CHECK(cr_read(nm22_xga, 0x2e) == 0x0c);
+    CHECK(nm22_xga->panel_id == 4);
+    neomagic_close(nm22_xga);
+    mock_cfg_bios = "380d";
+    CHECK(cr_read(nm20, 0x2e) == 0x06);
 }
 
 int
