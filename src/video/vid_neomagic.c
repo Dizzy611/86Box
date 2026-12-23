@@ -161,6 +161,7 @@ typedef struct neomagic_t {
     rom_t           rom;
     mem_mapping_t   linear_mapping;
     mem_mapping_t   mmio_mapping;
+    mem_mapping_t   mmio2_mapping;
     pc_timer_t      gr_a1_timer;
     pc_timer_t      blt_timer;
     void           *i2c;
@@ -201,6 +202,7 @@ typedef struct neomagic_t {
     uint32_t        fb_bar;
     uint32_t        mmio_bar;
     uint32_t        mmio2_bar;
+    uint32_t        mmio2_base;
     uint32_t        rom_bar;
     uint16_t        pci_subsys_vendor;
     uint16_t        pci_subsys_id;
@@ -794,6 +796,14 @@ neomagic_mapping(neomagic_t *dev)
             } else {
                 dev->mmio_base = 0;
                 mem_mapping_disable(&dev->mmio_mapping);
+            }
+            /* MMIO2 shares the MMIO1 enables [I]: no separate GR bit is known. */
+            if ((dev->pci_command & PCI_COMMAND_MEM) && (dev->gr[0x11] & 0x40) && dev->mmio2_bar) {
+                dev->mmio2_base = dev->mmio2_bar;
+                mem_mapping_set_addr(&dev->mmio2_mapping, dev->mmio2_base, dev->mmio_size);
+            } else {
+                dev->mmio2_base = 0;
+                mem_mapping_disable(&dev->mmio2_mapping);
             }
             break;
         default:
@@ -2750,6 +2760,64 @@ neomagic_mmio_writel(uint32_t addr, uint32_t val, void *priv)
 }
 
 /*
+ * NM2200 MMIO2 (BAR2). The IBM Win9x driver NMGC5.DRV 4.12.01.5215 asks the
+ * VBIOS for a register window (INT 10h AX=4F14h BX=0108h), maps the 1 MiB
+ * it returns, which is BAR2 on the 380Z, and reaches the DAC, GR and CR
+ * through offsets 3C7h-3D5h there, including the 8bpp palette [D/E]. Only
+ * that VGA alias is known, so it mirrors the MMIO1 alias; any other offset
+ * fails closed.
+ */
+static uint8_t
+neomagic_mmio2_read(uint32_t addr, void *priv)
+{
+    neomagic_t    *dev    = priv;
+    const uint32_t offset = addr - dev->mmio2_base;
+
+    if (offset >= 0x3a0 && offset < 0x3e0)
+        return neomagic_in((uint16_t) offset, dev);
+    neomagic_log("%s: unimplemented MMIO2 read offset=%06x\n", dev->log_prefix, offset);
+    return 0xff;
+}
+
+static uint16_t
+neomagic_mmio2_readw(uint32_t addr, void *priv)
+{
+    return neomagic_mmio2_read(addr, priv) | (neomagic_mmio2_read(addr + 1, priv) << 8);
+}
+
+static uint32_t
+neomagic_mmio2_readl(uint32_t addr, void *priv)
+{
+    return neomagic_mmio2_readw(addr, priv) | ((uint32_t) neomagic_mmio2_readw(addr + 2, priv) << 16);
+}
+
+static void
+neomagic_mmio2_write(uint32_t addr, uint8_t val, void *priv)
+{
+    neomagic_t    *dev    = priv;
+    const uint32_t offset = addr - dev->mmio2_base;
+
+    if (offset >= 0x3a0 && offset < 0x3e0)
+        neomagic_out((uint16_t) offset, val, dev);
+    else
+        neomagic_log("%s: unimplemented MMIO2 write offset=%06x value=%02x\n", dev->log_prefix, offset, val);
+}
+
+static void
+neomagic_mmio2_writew(uint32_t addr, uint16_t val, void *priv)
+{
+    neomagic_mmio2_write(addr, val & 0xff, priv);
+    neomagic_mmio2_write(addr + 1, val >> 8, priv);
+}
+
+static void
+neomagic_mmio2_writel(uint32_t addr, uint32_t val, void *priv)
+{
+    neomagic_mmio2_writew(addr, val & 0xffff, priv);
+    neomagic_mmio2_writew(addr + 2, val >> 16, priv);
+}
+
+/*
  * VCLK0-3 are selected by Misc Output bits 2-3.
  *
  * On NM2093, GR98-9B hold the numerators (bit 7 halves the result) and GR9C-9F
@@ -3412,6 +3480,7 @@ neomagic_pci_write(UNUSED(int func), int addr, UNUSED(int len), uint8_t val, voi
                 int shift      = (addr - 0x18) * 8;
                 dev->mmio2_bar = (dev->mmio2_bar & ~(0xffu << shift)) | ((uint32_t) val << shift);
                 dev->mmio2_bar &= ~(dev->mmio_size - 1);
+                neomagic_mapping(dev);
             }
             break;
         case 0x2c ... 0x2d:
@@ -3638,6 +3707,9 @@ neomagic_init(const device_t *info)
     mem_debug_add(neomagic_read_linear, neomagic_write_linear, neomagic_debug_ptr_linear);
     mem_mapping_add(&dev->mmio_mapping, 0, 0, neomagic_mmio_read, neomagic_mmio_readw, neomagic_mmio_readl,
                     neomagic_mmio_write, neomagic_mmio_writew, neomagic_mmio_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_add(&dev->mmio2_mapping, 0, 0, neomagic_mmio2_read, neomagic_mmio2_readw, neomagic_mmio2_readl,
+                    neomagic_mmio2_write, neomagic_mmio2_writew, neomagic_mmio2_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_disable(&dev->mmio2_mapping);
     timer_add(&dev->gr_a1_timer, neomagic_gr_a1_tick, dev, 0);
     timer_add(&dev->blt_timer, NULL, dev, 0);
     timer_set_delay_u64(&dev->gr_a1_timer, (TIMER_USEC * 15625) / 1024);
