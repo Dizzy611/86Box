@@ -7,7 +7,8 @@
  *          This file is part of the 86Box distribution.
  *
  *          Unit tests for ThinkPad 380Z (tp380z) paged Intel 28F004BXT flash
- *          and IBM ASIC (15E8h-15EFh) bank switching.
+ *          and IBM ASIC (15E8h-15EFh) bank switching, the EC transport
+ *          and its event queue.
  *
  * Authors: Dizzy O'Malley-Morrison <dizzy@domad.science>
  *
@@ -103,6 +104,13 @@ void timer_add(pc_timer_t *timer, void (*callback)(void *), void *priv, int star
 }
 void timer_enable(pc_timer_t *timer) { timer->flags |= TIMER_ENABLED; }
 void timer_disable(pc_timer_t *timer) { timer->flags &= ~TIMER_ENABLED; }
+void timer_on_auto(pc_timer_t *timer, double period) { (void) period; timer->flags |= TIMER_ENABLED; }
+
+int acpi_sleeping = 0;
+int (*keyboard_fn_handler)(int key) = NULL;
+void device_context(const device_t *d) { (void) d; }
+void device_context_restore(void) { }
+int machine_get_config_int(char *str) { (void) str; return 0; }
 
 static int checks = 0;
 static int fails  = 0;
@@ -363,6 +371,111 @@ test_ec_sci(void)
     CHECK(gpi_events == before + 1, "unmodelled commands and stray data do not pulse");
 }
 
+static uint8_t
+ec_query(void)
+{
+    ec_send(0x66, 0x84);
+    CHECK(ec_rb(0x66, ec_priv) & 1, "query answered");
+    return ec_rb(0x62, ec_priv);
+}
+
+/* IGHT05WW 8F4E, 7E4E..7E72 and 897A: the event queue, SCI_EVT (status
+   bit 5) and the query command. */
+static void
+test_ec_events(void)
+{
+    if (ec_ports != 3 || !ec_timer)
+        return;
+
+    tp380z_ec_t *ec = ec_priv;
+    tp380z_asic_reset(io_priv);
+
+    int before = gpi_events;
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    CHECK(gpi_events == before && !(ec_rb(0x66, ec_priv) & 0x20), "events are dropped until the host enables them");
+
+    /* What IGET30WW leaves before an APM suspend: EC 00h = 96h, mask 15h =
+       04h (2Ah) and 17h = 56h (39h, 3Ah, 3Ch, 3Eh). */
+    ec_write(0x00, 0x96);
+    ec_write(0x15, 0x04);
+    ec_write(0x17, 0x56);
+    before = gpi_events;
+    tp380z_ec_event(ec, 0x13);
+    tp380z_ec_event(ec, 0x2b);
+    CHECK(gpi_events == before && !(ec_rb(0x66, ec_priv) & 0x20), "events outside the mask do not signal");
+
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    CHECK(gpi_events == before + 1 && ec_rb(0x66, ec_priv) == 0x20, "Fn sets SCI_EVT and pulses");
+    tp380z_ec_event(ec, 0x2a);
+    CHECK(gpi_events == before + 1, "one event is offered at a time");
+    ec_wb(0x66, 0x80, ec_priv);
+    CHECK(ec_rb(0x66, ec_priv) == 0x2a, "a host write keeps SCI_EVT");
+    timer_disable(ec_timer);
+    ec_timer->callback(ec_timer->priv);
+    ec_send(0x62, 0x3a);
+    (void) ec_rb(0x62, ec_priv);
+
+    before = gpi_events;
+    CHECK(ec_query() == TP380Z_EV_FN, "query returns Fn");
+    CHECK(gpi_events == before + 2, "query pulses, then the next event is offered");
+    CHECK(ec_rb(0x66, ec_priv) & 0x20, "SCI_EVT set for the second event");
+    CHECK(ec_query() == 0x2a, "query returns lid open");
+    CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "SCI_EVT clears with the queue empty");
+    CHECK(ec_query() == 0, "empty query returns 0");
+
+    /* Nothing is offered in the middle of a transaction. */
+    ec_send(0x66, 0x80);
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "event waits for the transaction");
+    ec_send(0x62, 0x3a);
+    CHECK(ec_rb(0x66, ec_priv) & 0x20, "offered when the transaction ends");
+    (void) ec_rb(0x62, ec_priv);
+    CHECK(ec_query() == TP380Z_EV_FN, "deferred event");
+
+    ec_send(0x66, 0xd2);
+    before = gpi_events;
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    CHECK(gpi_events == before && (ec_rb(0x66, ec_priv) & 0x20), "D2 inhibits the pulse, not SCI_EVT");
+    ec_send(0x66, 0xd3);
+    CHECK(ec_query() == TP380Z_EV_FN, "inhibited event still readable");
+
+    ec_write(0x35, 0x0c);
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "EC 35h bit 3 drops events");
+    ec_write(0x35, 0x04);
+
+    /* One event offered and 15 queued; older entries are lost. */
+    for (int i = 0x10; i < 0x20; i++)
+        ec_write((uint8_t) i, 0xff);
+    for (int i = 1; i <= 20; i++)
+        tp380z_ec_event(ec, (uint8_t) i);
+    CHECK(ec_query() == 1, "offered event is not overwritten");
+    for (int i = 6; i <= 20; i++)
+        CHECK(ec_query() == i, "queue keeps the newest 15");
+    CHECK(ec_query() == 0, "queue drained");
+    tp380z_ec_event(ec, 0);
+    tp380z_ec_event(ec, 0x80);
+    CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "codes 0 and 80h are not events");
+
+    /* The Win key stand-in. */
+    CHECK(tp380z_fn_key(-1) == 0 && tp380z_fn_key(4) == 0, "only the Win key is Fn");
+    tp380z_fn_poll(ec);
+    CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "no event without a press");
+    CHECK(tp380z_fn_key(0) == 0, "awake, the Win tap still reaches the guest");
+    tp380z_fn_poll(ec);
+    CHECK(ec_query() == TP380Z_EV_FN, "a press sends Fn");
+    CHECK(timer_is_enabled(&ec->fn_timer), "poll rearms");
+    acpi_sleeping = 1;
+    CHECK(tp380z_fn_key(0) == 1, "asleep, the press is consumed");
+    acpi_sleeping = 0;
+    tp380z_fn_poll(ec);
+
+    tp380z_ec_event(ec, TP380Z_EV_FN);
+    tp380z_asic_reset(io_priv);
+    CHECK(ec_rb(0x66, ec_priv) == 0 && !ec->event && (ec->head == ec->tail), "reset drops events");
+    CHECK(ec_query() == 0, "nothing left to query");
+}
+
 static void
 test_ec(void)
 {
@@ -444,7 +557,8 @@ test_ec(void)
     ec_write(0x49, 4);
     CHECK(ec_read(0x49) == 5, "EC mask writes accumulate");
     ec_write(0xe0, 1);
-    CHECK(ec_read(0xe0) == 0, "EC upper RAM ignores writes");
+    /* IGHT05WW 7D2E: E0h-FFh hold the controller's identity. */
+    CHECK(ec_read(0xe0) == '0' && ec_read(0xe9) == 0x05 && ec_read(0xf0) == 'I', "EC upper RAM holds the identity and ignores writes");
     ec_send(0x66, 0x80);
     ec_send(0x62, 0x49);
     ec_wb(0x66, 0x81, ec_priv);
@@ -595,6 +709,7 @@ main(void)
 
     test_ec();
     test_ec_sci();
+    test_ec_events();
     CHECK(tp_present == 1 && tp_wired == 1, "soldered TrackPoint is wired to the AUX channel");
 
     /* Provisional reset strap: index 04h reads 08h so POST runs. */

@@ -19,7 +19,9 @@
  *
  *          The EC at 62h/66h handles RAM access and SMBus byte data
  *          for expansion memory and the board EEPROM, and pulses SCI
- *          (PIIX4E GPI1#) after each byte it consumes. Unmodelled ASIC
+ *          (PIIX4E GPI1#) after each byte it consumes and for each queued
+ *          event. The only event source is the Fn key, which the optional
+ *          Win key stand-in provides. Unmodelled ASIC
  *          ports 15E8h-15EBh return FFh. The SCIO reset inputs are unread:
  *          register 04h starts at a provisional 08h.
  *
@@ -29,6 +31,7 @@
  */
 #include <errno.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +90,10 @@ tp380z_log(const char *fmt, ...)
 #define EC_OBF           0x01
 #define EC_IBF           0x02
 #define EC_CMD           0x08
+#define EC_SCI_EVT       0x20
+
+#define EC_QUEUE_LEN     16
+#define TP380Z_EV_FN     0x39 /* The DSDT has no _Q39; only the BIOS asks for it. */
 
 enum {
     EC_IDLE,
@@ -99,6 +106,7 @@ typedef struct tp380z_ec_t {
     pc_timer_t timer;
     pc_timer_t smbus_timer;
     pc_timer_t mailbox_timer;
+    pc_timer_t fn_timer;
     spd_t      onboard;
     spd_t      socket;
     uint8_t    status;
@@ -107,6 +115,11 @@ typedef struct tp380z_ec_t {
     uint8_t    state;
     uint8_t    addr;
     uint8_t    inhibit;
+    uint8_t    event; /* Offered to the host with SCI_EVT; 0 = none. */
+    uint8_t    head;
+    uint8_t    tail;
+    uint8_t    queue[EC_QUEUE_LEN];
+    int        fn_keys; /* Machine option: the Win keys stand in for Fn. */
     uint8_t    regs[256];
     uint8_t    eeprom[256];
     int        dirty;
@@ -342,6 +355,81 @@ tp380z_ec_mailbox(void *priv)
     ec->regs[0x29] = 0;
 }
 
+/* IGHT05WW 880A pulses the EC's SCI output, which IGET30WW's DSDT puts
+   on GPE 9: the PIIX4E's GPI1# and GPI_STS. */
+static void
+tp380z_ec_sci(const tp380z_ec_t *ec)
+{
+    if (!ec->inhibit)
+        acpi_gpe_event(ACPI_GPE_GPI);
+}
+
+/* IGHT05WW 7E4E..7E72: between transactions the main loop takes the next
+   queued event, sets SCI_EVT and pulses SCI. The host takes the event with
+   command 84h; no further one is offered until then. */
+static void
+tp380z_ec_offer(tp380z_ec_t *ec)
+{
+    if (ec->event || (ec->head == ec->tail) || (ec->state != EC_IDLE) || (ec->status & EC_IBF))
+        return;
+
+    ec->event = ec->queue[ec->tail];
+    ec->tail  = (ec->tail + 1) % EC_QUEUE_LEN;
+    ec->status |= EC_SCI_EVT;
+    tp380z_ec_sci(ec);
+}
+
+/* IGHT05WW 8F4E queues events 01h-7Fh while EC[00h] bit 1 is set, EC[35h]
+   bit 3 is clear and the event's bit in the mask at EC[10h-1Fh] is set
+   (8FB6). The BIOS narrows the mask before it suspends, so only the events
+   it names wake the machine. A full queue loses its oldest entry.
+
+   Not modelled: the second wake path for an ACPI sleep, where the EC drives
+   the PIIX4E's LID input for events listed with internal command 0Eh. */
+static void
+tp380z_ec_event(tp380z_ec_t *ec, uint8_t code)
+{
+    if (!code || (code > 0x7f) || !(ec->regs[0x00] & 0x02) || (ec->regs[0x35] & 0x08)
+        || !(ec->regs[0x10 + (code >> 3)] & (1 << (code & 7)))) {
+        tp380z_log("TP380Z EC: event %02X masked\n", code);
+        return;
+    }
+
+    ec->queue[ec->head] = code;
+    ec->head            = (ec->head + 1) % EC_QUEUE_LEN;
+    if (ec->head == ec->tail)
+        ec->tail = (ec->tail + 1) % EC_QUEUE_LEN;
+    tp380z_ec_offer(ec);
+}
+
+/* The keyboard code calls this from the UI thread; the timer hands the press
+   to the emulation thread. Timers keep running while the guest sleeps. */
+static atomic_int tp380z_fn_pressed;
+
+static int
+tp380z_fn_key(int key)
+{
+    /* 0 is the Win key itself. Fn combinations are not modelled, and
+       ordinary keys are the keyboard controller's. */
+    if (key)
+        return 0;
+
+    atomic_store(&tp380z_fn_pressed, 1);
+
+    /* A press that wakes the machine is not also a Win tap. */
+    return acpi_sleeping;
+}
+
+static void
+tp380z_fn_poll(void *priv)
+{
+    tp380z_ec_t *ec = priv;
+
+    if (atomic_exchange(&tp380z_fn_pressed, 0))
+        tp380z_ec_event(ec, TP380Z_EV_FN);
+    timer_on_auto(&ec->fn_timer, 10000.0);
+}
+
 /* IGHT05WW 88DA and 8922 access RAM at FA7C + offset. Writes below
    E0h also schedule register-specific work via the table at 7F9E. */
 static void
@@ -375,19 +463,10 @@ tp380z_ec_register(tp380z_ec_t *ec, int write)
             timer_set_delay_u64(&ec->smbus_timer, 100 * TIMER_USEC);
         } else if (addr == 0x29) {
             timer_set_delay_u64(&ec->mailbox_timer, 1000 * TIMER_USEC); /* Unmeasured. */
-        } else if (addr < 0x50 && addr != 0x01 && addr != 0x3a) {
+        } else if (addr < 0x50 && addr != 0x00 && addr != 0x01 && addr != 0x3a && (addr & 0xf0) != 0x10) {
             tp380z_log("TP380Z EC: unmodelled RAM side effects %02X <- %02X\n", addr, ec->input);
         }
     }
-}
-
-/* IGHT05WW 880A pulses the EC's SCI output, which IGET30WW's DSDT puts
-   on GPE 9: the PIIX4E's GPI1# and GPI_STS. */
-static void
-tp380z_ec_sci(const tp380z_ec_t *ec)
-{
-    if (!ec->inhibit)
-        acpi_gpe_event(ACPI_GPE_GPI);
 }
 
 /* The host interface interrupt at 8760 pulses SCI after consuming a byte
@@ -407,6 +486,13 @@ tp380z_ec_consume(void *priv)
                 break;
             case 0x81:
                 ec->state = EC_WRITE_ADDR;
+                break;
+            case 0x84:
+                /* IGHT05WW 897A: answer the query with the offered event. */
+                ec->output = ec->event;
+                ec->event  = 0;
+                ec->status &= ~EC_SCI_EVT;
+                ec->status |= EC_OBF;
                 break;
             case 0xd2:
                 /* IGHT05WW 89AC. */
@@ -441,6 +527,7 @@ tp380z_ec_consume(void *priv)
 
     if (pulse)
         tp380z_ec_sci(ec);
+    tp380z_ec_offer(ec);
 }
 
 static uint8_t
@@ -465,7 +552,7 @@ tp380z_ec_write(uint16_t port, uint8_t val, void *priv)
         tp380z_log("TP380Z EC: busy write %04X <- %02X\n", port, val);
         return;
     }
-    ec->status = EC_IBF | ((port == EC_SC) ? EC_CMD : 0);
+    ec->status = (ec->status & EC_SCI_EVT) | EC_IBF | ((port == EC_SC) ? EC_CMD : 0);
     ec->input  = val;
     timer_set_delay_u64(&ec->timer, 10 * TIMER_USEC); /* Unmeasured service interval. */
 }
@@ -571,6 +658,9 @@ tp380z_asic_reset(void *priv)
     dev->ec.status  = 0;
     dev->ec.state   = EC_IDLE;
     dev->ec.inhibit = 0;
+    dev->ec.event   = 0;
+    dev->ec.head    = 0;
+    dev->ec.tail    = 0;
     memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
        BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
@@ -636,6 +726,7 @@ tp380z_asic_init(UNUSED(const device_t *info))
     /* The stick is soldered to the AUX channel. POST resets it with E2h 7Fh
        and reports 8611 without it. No disconnect control is known here. */
     mouse_ps2_trackpoint_wire(1, 1);
+    timer_add(&dev->ec.fn_timer, tp380z_fn_poll, &dev->ec, 0);
     timer_add(&dev->ec.smbus_timer, tp380z_ec_transfer, &dev->ec, 0);
     timer_add(&dev->ec.mailbox_timer, tp380z_ec_mailbox, &dev->ec, 0);
     timer_add(&dev->ec.timer, tp380z_ec_consume, &dev->ec, 0);
@@ -664,6 +755,9 @@ tp380z_asic_close(void *priv)
     timer_disable(&dev->ec.timer);
     timer_disable(&dev->ec.smbus_timer);
     timer_disable(&dev->ec.mailbox_timer);
+    timer_disable(&dev->ec.fn_timer);
+    if (dev->ec.fn_keys)
+        keyboard_fn_handler = NULL;
     tp380z_eeprom_save(&dev->ec);
     spd_present = 0;
     mouse_ps2_trackpoint_wire(0, 1);
@@ -685,10 +779,42 @@ static const device_t tp380z_asic_device = {
     .config        = NULL
 };
 
+static const device_config_t tp380z_config[] = {
+    // clang-format off
+    {
+        .name           = "fn_keys",
+        .description    = "Win keys act as Fn (resumes from Suspend)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+    // clang-format on
+};
+
+const device_t tp380z_device = {
+    .name          = "IBM ThinkPad 380Z",
+    .internal_name = "tp380z",
+    .flags         = 0,
+    .local         = 0,
+    .init          = NULL,
+    .close         = NULL,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = tp380z_config
+};
+
 int
 machine_at_tp380z_init(const machine_t *model)
 {
-    int ret;
+    tp380z_asic_t *asic;
+    int            ret;
 
     /* Unmodified 512 KiB IGET30WW flash; file offset = flash offset [B]. */
     ret = bios_load_linear("roms/machines/tp380z/iget30ww.bin",
@@ -729,7 +855,15 @@ machine_at_tp380z_init(const machine_t *model)
     device_add(&i440bx_no_agp_device);
     device_add(&piix4e_device);
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
-    device_add(&tp380z_asic_device);
+    asic = device_add(&tp380z_asic_device);
+    device_context(model->device);
+    asic->ec.fn_keys = machine_get_config_int("fn_keys");
+    device_context_restore();
+    if (asic->ec.fn_keys) {
+        atomic_store(&tp380z_fn_pressed, 0);
+        keyboard_fn_handler = tp380z_fn_key;
+        timer_on_auto(&asic->ec.fn_timer, 10000.0);
+    }
 
     tp380z_log("TP380Z: PCI slots registered (00=440BX, 02=PCI1250A, 03=NM2200, 06=PIIX4E)\n");
 
