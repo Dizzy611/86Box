@@ -584,6 +584,18 @@ tp380z_asic_reset(void *priv)
        The DSDT does not use these bits. */
     dev->ec.regs[0x34] = 0x10;
     dev->ec.regs[0x35] = 0x04;
+    /* [B] IGHT05WW 7D2E copies the controller's identity from its own ROM
+       into RAM at start-up; the host cannot write it. Easy-Setup shows
+       E8h.E9h as the slave controller version. EBh is a counter and EEh is
+       set later by the controller; neither is modelled. */
+    memcpy(&dev->ec.regs[0xe0], "09/16/98", 8); /* ROM 007Ch */
+    dev->ec.regs[0xe8] = 0x01;                  /* ROM 0078h..007Ah */
+    dev->ec.regs[0xe9] = 0x05;
+    dev->ec.regs[0xea] = 0x31;
+    dev->ec.regs[0xec] = 0x10;
+    dev->ec.regs[0xed] = 0x02;
+    memcpy(&dev->ec.regs[0xf0], "IGHT05WW", 8); /* ROM 0090h */
+    memcpy(&dev->ec.regs[0xf8], "13:31:32", 8); /* ROM 0085h */
 
     dev->i2cb_index = 0;
     dev->aci        = 0;
