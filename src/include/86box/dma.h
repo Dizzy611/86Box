@@ -72,6 +72,9 @@ typedef struct dma_t {
 extern dma_t   dma[8];
 extern uint8_t dma_e;
 extern uint8_t dma_m;
+/* Channels whose DACK# the power management watches, and what it does. */
+extern uint8_t dma_dack_watch;
+extern void (*dma_dack_hook)(void);
 
 typedef struct dma_ctrl_t {
     int  (*channel_readable)(int channel, void *priv);

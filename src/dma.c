@@ -39,6 +39,8 @@
 dma_t   dma[8];
 uint8_t dma_e;
 uint8_t dma_m;
+uint8_t dma_dack_watch;
+void (*dma_dack_hook)(void);
 
 static uint8_t  dmaregs[3][16];
 static int      dma_wp[2];
@@ -3727,6 +3729,8 @@ dma_channel_read_legacy(int channel, int pc98_word)
         return (DMA_NODATA);
     if ((dma_c->mode & 0xC) != 8)
         return (DMA_NODATA);
+    if (UNLIKELY(dma_dack_watch & (1 << channel)) && (dma_dack_hook != NULL))
+        dma_dack_hook();
 
     if (dma_stat_adv_pend & (1 << channel))
         dma_channel_advance(channel);
@@ -3829,6 +3833,8 @@ dma_channel_write_legacy(int channel, uint16_t val, int pc98_word)
     type = dma_c->mode & 0x0c;
     if ((type != 0x04) && (type != 0x00))
         return (DMA_NODATA);
+    if (UNLIKELY(dma_dack_watch & (1 << channel)) && (dma_dack_hook != NULL))
+        dma_dack_hook();
     dma_sg_load(dma_c);
 
     dma_pc98_bus_occupancy(channel);

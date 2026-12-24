@@ -51,6 +51,7 @@ int        acpi_rtc_status     = 0;
 atomic_int acpi_pwrbut_pressed = 0;
 int        acpi_enabled        = 0;
 int        acpi_sleeping       = 0;
+uint16_t   acpi_gstby_irqs     = 0; /* IRQs that may reload the PIIX4's Global Standby Timer */
 /* Set while a chipset without ACPI is suspended (acpi_sleep_external()). */
 static int (*acpi_ext_poll)(void *priv) = NULL;
 static void *acpi_ext_priv              = NULL;
@@ -508,8 +509,8 @@ acpi_gp_timer_timeout(void *priv, int n)
    (GLBSTS bit 8), which is an SMI# or, in a suspend state, a resume event,
    and starts again. SM_FREEZE (GLBCTL bit 24) holds it, except in a suspend
    state. It loads when enabled and when the BIOS changes its count or clock.
-   Not modelled: the reload events (DEVACTB GRLD_EN_IRQ and GRLD_EN_KBC_MS,
-   DEVACTA GRLD_EN_DEV), and what a count of 0 does (here: one tick). */
+   System events reload it (acpi_gstby_reload()). What a count of 0 does is
+   not documented (here: one tick). */
 static double
 acpi_gstby_tick_us(const acpi_t *dev)
 {
@@ -529,7 +530,76 @@ static void
 acpi_gstby_load(acpi_t *dev)
 {
     dev->gstby_count = (dev->regs.glbctl >> 9) & 0x7f;
+    /* Stopped first, or a running long period would be extended instead. */
+    timer_stop(&dev->gstby_timer);
     timer_on_auto(&dev->gstby_timer, acpi_gstby_tick_us(dev));
+}
+
+/* A system event the chipset's enables (acpi_set_gstby_events()) let
+   through "cause[s] the timer to reload its initial value and begin
+   counting down again" (PIIX4E 11.5.3, p. 269). */
+static void
+acpi_gstby_reload(acpi_t *dev)
+{
+    if ((dev->regs.glben & 0x0100) && !dev->sleeping)
+        acpi_gstby_load(dev);
+}
+
+/* Passes the enabled events to the PIC and the DMA controller while the
+   timer runs, and has the chipset hook the I/O ranges of the device
+   monitors. A monitor stays hooked once enabled, until the timer is turned
+   off: BIOSes toggle the enables around every idle wait. */
+static void
+acpi_gstby_watch(acpi_t *dev)
+{
+    const int      on   = !!(dev->regs.glben & 0x0100);
+    const uint16_t devs = on ? (dev->gstby_hooked | dev->gstby_devs) : 0x0000;
+
+    acpi_gstby_irqs = on ? (dev->gstby_irqs | dev->gstby_irqs_unmasked) : 0x0000;
+    dma_dack_watch  = on ? dev->gstby_dacks : 0x00;
+
+    if (devs != dev->gstby_hooked) {
+        dev->gstby_hooked = devs;
+        if (dev->trap_update)
+            dev->trap_update(dev->trap_priv);
+    }
+}
+
+/* The events that reload the Global Standby Timer: device monitors 0-13, IRQ
+   lines whatever the 8259s' masks, IRQ lines they let through, and DACK#s. */
+void
+acpi_set_gstby_events(acpi_t *dev, uint16_t devs, uint16_t irqs, uint16_t irqs_unmasked, uint8_t dacks)
+{
+    dev->gstby_devs          = devs;
+    dev->gstby_irqs          = irqs;
+    dev->gstby_irqs_unmasked = irqs_unmasked;
+    dev->gstby_dacks         = dacks;
+    acpi_gstby_watch(dev);
+}
+
+/* An access in the I/O range of a device monitor. */
+void
+acpi_gstby_device(acpi_t *dev, int dev_id)
+{
+    if (dev->gstby_devs & (1 << dev_id))
+        acpi_gstby_reload(dev);
+}
+
+/* IRQs asserted, and those of them the 8259s let through. */
+void
+acpi_gstby_irq(uint16_t lines, uint16_t unmasked)
+{
+    acpi_t *dev = acpi_active;
+
+    if ((dev != NULL) && ((lines & dev->gstby_irqs) || (unmasked & dev->gstby_irqs_unmasked)))
+        acpi_gstby_reload(dev);
+}
+
+static void
+acpi_gstby_dack(void)
+{
+    if (acpi_active != NULL)
+        acpi_gstby_reload(acpi_active);
 }
 
 static void
@@ -1641,6 +1711,8 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
                 timer_stop(&dev->gstby_timer);
             else if (!(old_glb & 0x0100))
                 acpi_gstby_load(dev);
+            if ((old_glb ^ dev->regs.glben) & 0x0100)
+                acpi_gstby_watch(dev);
             break;
         case 0x28:
         case 0x29:
@@ -3529,6 +3601,7 @@ acpi_reset(void *priv)
     timer_disable(&dev->gp_timer);
     timer_disable(&dev->gstby_timer);
     dev->gstby_count = 0;
+    acpi_gstby_watch(dev);
 
     dev->gp_last_clock = 0ULL;
     dev->gp_count      = 0;
@@ -3625,8 +3698,11 @@ acpi_close(void *priv)
 
     runctl_resume(RUN_PAUSE_SLEEP);
     if (acpi_active == dev) {
-        acpi_active   = NULL;
-        acpi_sleeping = 0;
+        acpi_active     = NULL;
+        acpi_sleeping   = 0;
+        acpi_gstby_irqs = 0;
+        dma_dack_watch  = 0;
+        dma_dack_hook   = NULL;
     }
 
     free(dev);
@@ -3731,6 +3807,8 @@ acpi_init(const device_t *info)
     timer_add(&dev->gstby_timer, acpi_gstby_timer, dev, 0);
 
     timer_on_auto(&dev->pwrbtn_timer, 16. * 1000.);
+
+    dma_dack_hook = acpi_gstby_dack;
 
     acpi_reset(dev);
 
