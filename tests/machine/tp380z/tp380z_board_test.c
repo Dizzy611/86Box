@@ -161,6 +161,8 @@ void warning(const char *fmt, ...) { (void) fmt; }
 void fatal(const char *fmt, ...) { (void) fmt; abort(); }
 const char *machine_get_nvr_name_ex(int m) { (void) m; return stub_nvr_name; }
 void machine_at_common_init(const machine_t *model) { (void) model; }
+static uint32_t l2_diag_size;
+void l2_diag_set_size(uint32_t bytes) { l2_diag_size = bytes; }
 void machine_at_add_kbc(const machine_t *model) { (void) model; }
 const device_t *machine_get_vid_device(int m) { (void) m; return NULL; }
 const device_t *machine_get_snd_device(int m) { (void) m; return NULL; }
@@ -642,6 +644,61 @@ test_tp380xd_mmx(void)
     CHECK(!ec_ports && io_rb == NULL, "380XD MMX: board devices released");
 }
 
+/* Group 4: 380XD Pentium II board. Its own ROM, the no-AGP 440BX and PIIX4E,
+   the 512 KiB L2 stand-in, the MMX board's $PIR routing and the shared ASIC/EC. */
+static void
+test_tp380xd_pii(void)
+{
+    machine_t model = { 0 };
+
+    added_count = slot_count = 0;
+    stub_bios_ret = 0;
+    pit_mode_word_keeps_count = 0;
+    l2_diag_size = 0;
+    CHECK(machine_at_tp380xd_pii_init(&model) == 0, "380XD PII: missing ROM fails");
+    CHECK(!strcmp(stub_bios_path, "roms/machines/tp380xd/ifet19ww.bin"), "380XD PII loads IFET19WW");
+    CHECK(added_count == 0 && slot_count == 0 && l2_diag_size == 0, "380XD PII: missing ROM adds no devices");
+
+    bios_only = 1;
+    stub_bios_ret = 1;
+    CHECK(machine_at_tp380xd_pii_init(&model) == 1 && added_count == 0, "380XD PII: bios_only stops after the ROM");
+    bios_only = 0;
+
+    mapped_count    = 0;
+    last_flash_priv = NULL;
+    CHECK(machine_at_tp380xd_pii_init(&model) == 1, "380XD PII init");
+    CHECK(added_has("stub_440bx") && added_has("stub_piix4e"), "380XD PII: no-AGP 440BX and PIIX4E");
+    CHECK(!added_has("stub_430tx") && !added_has("stub_piix4_b0") && !added_has("stub_piix4"),
+          "380XD PII: no 430TX or PIIX4");
+    CHECK(added_has("stub_pc873xx") && last_params == (uintptr_t) (PC87338 | PCX730X_02E), "380XD PII: Super I/O at 2Eh");
+    CHECK(added_has("IBM ThinkPad 380Z ASIC") && io_base_reg == 0x15e8, "380XD PII: shared IBM ASIC at 15E8h");
+    CHECK(l2_diag_size == 512 * 1024, "380XD PII: 512 KiB L2 for the BBL_CR self-test");
+    CHECK(pit_mode_word_keeps_count == 1, "380XD PII: PIIX4 counter keeps counting over a mode word");
+    CHECK(slot_count == 4, "380XD PII: four bus 0 slots");
+    {
+        static const int exp[4][6] = {
+            { 0, 0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0 },
+            { 0, 0x02, PCI_CARD_NORMAL,      1, 2, 0 },
+            { 0, 0x03, PCI_CARD_VIDEO,       1, 0, 0 },
+            { 0, 0x06, PCI_CARD_SOUTHBRIDGE, 1, 0, 4 }
+        };
+        for (int i = 0; i < 4 && i < slot_count; i++) {
+            CHECK(slots[i][1] == exp[i][1] && slots[i][2] == exp[i][2], "380XD PII: slot device and type");
+            CHECK(slots[i][3] == exp[i][3] && slots[i][4] == exp[i][4] && slots[i][5] == exp[i][5],
+                  "380XD PII: slot routing follows $PIR");
+        }
+    }
+    check_bank(3, "380XD PII: reset maps flash bank 60000h");
+    io_wb(0x15ee, 0x00, io_priv);
+    io_wb(0x15ef, 0x01, io_priv);
+    check_bank(2, "380XD PII: E065 selector 1 maps bank 40000h");
+    CHECK(ec_ports, "380XD PII: EC at 62h/66h");
+
+    tp380z_asic_device.close(io_priv);
+    intel_flash_bxt_paged_device.close(last_flash_priv);
+    CHECK(!ec_ports && io_rb == NULL, "380XD PII: board devices released");
+}
+
 int
 main(void)
 {
@@ -765,6 +822,7 @@ main(void)
     intel_flash_bxt_paged_device.close(last_flash_priv);
 
     test_tp380xd_mmx();
+    test_tp380xd_pii();
     free(rom);
 
     if (fails) {

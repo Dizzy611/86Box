@@ -7774,6 +7774,23 @@ const cpu_family_t cpu_families[] = {
                 .cache_write_cycles = 11,
                 .atclk_div          = 28
             },
+            { /* MMC-1 mmdB0 (PMD26605002AB), Intel 243887-041; the ThinkPad 380XD's 266 */
+                .name               = "266",
+                .cpu_type           = CPU_PENTIUM2D,
+                .fpus               = fpus_internal,
+                .rspeed             = 266666666,
+                .multi              = 4.0,
+                .voltage            = 1600,
+                .edx_reset          = 0x652,
+                .cpuid_model        = 0x652,
+                .cyrix_id           = 0,
+                .cpu_flags          = CPU_SUPPORTS_DYNAREC | CPU_REQUIRES_DYNAREC,
+                .mem_read_cycles    = 24,
+                .mem_write_cycles   = 24,
+                .cache_read_cycles  = 12,
+                .cache_write_cycles = 12,
+                .atclk_div          = 32
+            },
             { /* MMC-1 mmdB0, Intel 243887-007 */
                 .name               = "300",
                 .cpu_type           = CPU_PENTIUM2D,

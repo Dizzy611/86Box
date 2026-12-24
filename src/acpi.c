@@ -1436,9 +1436,11 @@ acpi_reg_write_common_regs(UNUSED(int size), uint16_t addr, uint8_t val, void *p
                        CMOS. The ThinkPad 380Z BIOS (IGET30WW) writes its own
                        resume code, 0Eh, to CMOS 0Fh before SUS_EN, and POST
                        resumes on it (SMM 3000:4017); FFh makes it POST cold.
-                       The 380XD BIOS suspends the same way (SMM 1000:7B79). */
+                       The 380XD MMX BIOS suspends the same way (SMM 1000:7B79);
+                       the PII BIOS is assumed to, as the 380Z's successor. */
                     if ((sus_typ & SUS_NVR) && (machines[machine].init != machine_at_tp380z_init) &&
-                        (machines[machine].init != machine_at_tp380xd_mmx_init))
+                        (machines[machine].init != machine_at_tp380xd_mmx_init) &&
+                        (machines[machine].init != machine_at_tp380xd_pii_init))
                         nvr_reg_write(0x000f, 0xff, dev->nvr);
 
                     /* The machine sleeps: from the end
@@ -3380,8 +3382,10 @@ acpi_reset(void *priv)
        - Bit 1: 80-conductor cable on unknown IDE channel (active low) */
     dev->regs.gpireg[0] = (machines[machine].init == machine_at_m773_init) ? 0xf5 : 0xff;
     /* ThinkPad 380Z IGET30WW E000:186C,2115,212E. GPI4 low selects
-       one onboard rank and GPI3 low selects 32 MiB per rank. */
-    if (machines[machine].init == machine_at_tp380z_init)
+       one onboard rank and GPI3 low selects 32 MiB per rank. The 380XD
+       Pentium II BIOS (IFET19WW) has the same reads at E000:1768/2011. */
+    if ((machines[machine].init == machine_at_tp380z_init) ||
+        (machines[machine].init == machine_at_tp380xd_pii_init))
         dev->regs.gpireg[0] &= ~0x18;
     /* Dell OptiPlex E1 and GX1:
        - Bit 6: Chassis intrusion switch - must be cleared as otherwise POST complains that the chassis was opened

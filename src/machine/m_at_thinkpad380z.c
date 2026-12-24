@@ -771,6 +771,22 @@ machine_at_tp380z_init(const machine_t *model)
     return ret;
 }
 
+/* The 380XD boards' ASIC/EC, with the optional Win-as-Fn key: a PC keyboard
+   has no Fn key, and Fn is what wakes the laptop from suspend. */
+static void
+tp380xd_add_asic(const machine_t *model)
+{
+    tp380z_asic_t *asic = device_add(&tp380z_asic_device);
+
+    device_context(model->device);
+    asic->fn_keys = machine_get_config_int("fn_keys");
+    device_context_restore();
+    if (asic->fn_keys) {
+        keyboard_fn_handler = tp380z_fn_key;
+        timer_on_auto(&asic->fn_timer, 4000.0);
+    }
+}
+
 /* IBM ThinkPad 380XD, Pentium MMX board (ICET31WW, planar ID 2Ch). The MMC-1
    module carries the 430TX; the system board is the 380Z's family [B]: IBM ASIC
    at 15E8h-15EFh with the same flash paging (E065, index 00h), EC at 62h/66h
@@ -781,8 +797,7 @@ machine_at_tp380z_init(const machine_t *model)
 int
 machine_at_tp380xd_mmx_init(const machine_t *model)
 {
-    tp380z_asic_t *asic;
-    int            ret;
+    int ret;
 
     /* Unmodified 512 KiB ICET31WW flash ($0028000.FL1); file offset = flash offset [B]. */
     ret = bios_load_linear("roms/machines/tp380xd/icet31ww.bin",
@@ -826,16 +841,68 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
     /* [B] POST writes the PC97338 configuration (index 52h first, then
        double writes) as on the 380Z; the PC87338 model stands in (ledger XD10). */
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
-    asic = device_add(&tp380z_asic_device);
-    device_context(model->device);
-    asic->fn_keys = machine_get_config_int("fn_keys");
-    device_context_restore();
-    if (asic->fn_keys) {
-        keyboard_fn_handler = tp380z_fn_key;
-        timer_on_auto(&asic->fn_timer, 4000.0);
-    }
+    tp380xd_add_asic(model);
 
     tp380z_log("TP380XD: PCI slots registered (00=430TX, 02=PCI1250A, 03=NM2160, 06=PIIX4)\n");
+
+    return ret;
+}
+
+/* IBM ThinkPad 380XD, Pentium II board (IFET19WW, planar ID 35h). [B] The
+   firmware is the 380Z's direct predecessor: the same 82443BX host table
+   (7190h/7192h), PIIX4 tables, GPI4/GPI3 onboard-memory reads (E000:186C and
+   E000:2115, as the 380Z's IGET30WW) and flash/ASIC/EC code, and a $PIR template
+   (F000 module 51540, B150h) identical to the MMX board's. The EC, ASIC and
+   PIIX4 values are the 380Z's; the XD's H8 and the PII board's silicon
+   revisions are unread (ledger XD03, XD14, XD22). */
+int
+machine_at_tp380xd_pii_init(const machine_t *model)
+{
+    int ret;
+
+    /* Unmodified 512 KiB IFET19WW flash ($0032000.FL1); file offset = flash offset [B]. */
+    ret = bios_load_linear("roms/machines/tp380xd/ifet19ww.bin",
+                           0x00080000, 524288, 0);
+
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+
+    /* [S] The Mobile Pentium II module carries 512 KiB of L2 (Intel 243887,
+       descriptor 43h). [I] The BIOS shares the 380Z's BBL_CR self-test, which
+       needs the stand-in to answer. No cache is modelled. */
+    l2_diag_set_size(512 * 1024);
+
+    /* [I] PIIX4 behaviour, as on the 380Z. */
+    pit_mode_word_keeps_count = 1;
+
+    /* [B] Bus 0 as on the MMX board: 02.0/.1 CardBus on links 60h/61h, 03.0
+       NM2160 on 60h, 06.x PIIX4 (USB INTD on 63h); device 07 not populated. */
+    pci_init(PCI_CONFIG_TYPE_1);
+    pci_register_slot(0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0, 0);
+    pci_register_slot(0x02, PCI_CARD_NORMAL,      1, 2, 0, 0);
+    pci_register_slot(0x03, PCI_CARD_VIDEO,       1, 0, 0, 0);
+    pci_register_slot(0x06, PCI_CARD_SOUTHBRIDGE, 1, 0, 0, 4);
+
+    if (gfxcard[0] == VID_INTERNAL)
+        device_add(machine_get_vid_device(machine));
+    if (sound_card_current[0] == SOUND_INTERNAL)
+        device_add(machine_get_snd_device(machine));
+    if (pcmcia_enabled && pcmcia_controller_is_internal(pcmcia_controller_type))
+        device_add(machine_get_pcmcia_device(machine));
+
+    machine_at_add_kbc(model);
+    /* [I] The MMC-1 module has no AGP connector, so the no-AGP 82443BX
+       (7192h), as on the 380Z; the BIOS takes the same path for 7190h (XD03).
+       PIIX4E as on the 380Z: the SMI handler's revision test (MMX board, d2)
+       takes the PMBA/SMBBA path for any nonzero revision. */
+    device_add(&i440bx_no_agp_device);
+    device_add(&piix4e_device);
+    device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
+    tp380xd_add_asic(model);
+
+    tp380z_log("TP380XD: PCI slots registered (00=440BX, 02=PCI1250A, 03=NM2160, 06=PIIX4E)\n");
 
     return ret;
 }

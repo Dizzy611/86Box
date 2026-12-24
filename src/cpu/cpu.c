@@ -787,6 +787,12 @@ cpu_is_eligible(const cpu_family_t *cpu_family, int cpu, int machine)
     if (allow_override && cpu_override > 1)
         return 1;
 
+    /* The Mobile Pentium II 266 is the ThinkPad 380XD's; the 380Z keeps the
+       233 and 300 it was set up with. A multiplier range cannot skip 4x. */
+    if ((machine_s->init == machine_at_tp380z_init) && !strcmp(cpu_family->internal_name, "pentium2_mobile") &&
+        (cpu_s->rspeed == 266666666))
+        return 0;
+
     /* Add implicit CPU package compatibility. */
     packages = machine_s->cpu.package;
     if (packages & CPU_PKG_SOCKET3)
