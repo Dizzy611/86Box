@@ -1167,8 +1167,9 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
     if (mx && (func != 0))
         return;
 
-    /* Dell OptiPlex Gn+ shows that register 02:FF is aliased in 01:FF. */
-    if ((dev->type == 4) && (func == 1) && (addr == 0xff))
+    /* Dell OptiPlex Gn+ shows that register 02:FF is aliased in 01:FF. The rev. 01 part of
+       a ThinkPad 380XD reads 00h at 01:FF and 01h at 02:FF, so it has no alias [M]. */
+    if ((dev->type == 4) && (dev->rev != 1) && (func == 1) && (addr == 0xff))
         func = 2;
 
     if ((func == 1) || (addr == 0xf8) || (addr == 0xf9)) {
@@ -1337,7 +1338,9 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 }
                 break;
             case 0x76:
-                if (dev->type > 1)
+                if ((dev->type == 4) && (dev->rev == 1))
+                    fregs[addr] = (val & 0x87) | 0x08; /* bit 3 reads as 1 (PIIX4 4.1.14) [D, M] */
+                else if (dev->type > 1)
                     fregs[addr] = val & 0x87;
                 else if (dev->type <= 4)
                     fregs[addr] = val & 0x8f;
@@ -1345,7 +1348,9 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                     lpt1_dma(((val & 0x08) || ((val & 0x07) == 0x04)) ? 0xff : (val & 0x07));
                 break;
             case 0x77:
-                if (dev->type > 1)
+                if ((dev->type == 4) && (dev->rev == 1))
+                    fregs[addr] = (val & 0x87) | 0x08;
+                else if (dev->type > 1)
                     fregs[addr] = val & 0x87;
                 else if (dev->type <= 4)
                     fregs[addr] = val & 0x8f;
@@ -1487,6 +1492,12 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                     fregs[addr] = (fregs[addr] & 0x8c) | (val & 0x73);
                 else if (dev->type == 5)
                     fregs[addr] = val & 0x7f;
+
+                /* The sub-class code reads 80h (other bridge, positive decode) when GENCFG
+                   bit 1 is set and 01h (PCI-to-ISA bridge) when it is clear (PIIX4 4.1.6;
+                   read as 80h on a ThinkPad 380XD after its BIOS set bit 1 [M]). */
+                if ((dev->type == 4) && (dev->rev == 1))
+                    fregs[0x0a] = (fregs[0xb0] & 0x02) ? 0x80 : 0x01;
 
                 if (dev->type >= 4) {
                     /* Alternate Access Mode (PIIX4E 4.1.19 bit 5; 11.4.4). */
@@ -1784,7 +1795,9 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 break;
             case 0xff:
                 if (dev->type == 4) {
-                    fregs[addr] = val & 0x10;
+                    /* Bit 0 also reads back on the rev. 01 part: the ThinkPad 380XD's BIOS
+                       writes 01h last and reads 01h [M]. */
+                    fregs[addr] = val & ((dev->rev == 1) ? 0x11 : 0x10);
                     nvr_read_addr_set(!!(val & 0x10), dev->nvr);
                 }
                 break;
@@ -1794,7 +1807,8 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
     else if (func == 3)
         switch (addr) { /* Power Management */
             case 0x04:
-                fregs[0x04] = (val & 0x01);
+                /* Bit 1 reads back on the rev. 01 part: FFh written, 03h read [M]. */
+                fregs[0x04] = (val & ((dev->rev == 1) ? 0x03 : 0x01));
                 smbus_update_io_mapping(dev);
                 apm_set_do_smi(dev->acpi->apm, !!(fregs[0x5b] & 0x02) && !!(val & 0x01));
                 break;
@@ -1868,7 +1882,9 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 fregs[addr] = val & 0x73;
                 break;
             case 0x4b:
-                fregs[addr] = val & 0x01;
+                /* Reads 00h after the BIOS writes 01h and FFh on the rev. 01 part [M]. */
+                if (dev->rev != 1)
+                    fregs[addr] = val & 0x01;
                 break;
             case 0x4f:
             case 0x80:
@@ -1948,8 +1964,9 @@ piix_read(int func, int addr, UNUSED(int len), void *priv)
         return (addr == 0xe0) ? mpiix_shadow_read(dev->shdw_index++) : dev->regs[0][addr];
     }
 
-    /* Dell OptiPlex Gn+ shows that register 02:FF is aliased in 01:FF. */
-    if ((dev->type == 4) && (func == 1) && (addr == 0xff))
+    /* Dell OptiPlex Gn+ shows that register 02:FF is aliased in 01:FF. The rev. 01 part of
+       a ThinkPad 380XD reads 00h at 01:FF and 01h at 02:FF, so it has no alias [M]. */
+    if ((dev->type == 4) && (dev->rev != 1) && (func == 1) && (addr == 0xff))
         func = 2;
 
     if ((dev->type == 3) && (func == 2) && (dev->max_func == 1) && (addr >= 0x40))
@@ -2066,7 +2083,7 @@ piix_reset_hard(piix_t *dev)
     fregs[0x70] = (dev->type < 4) ? 0x80 : 0x00;
     fregs[0x71] = (dev->type < 3) ? 0x80 : 0x00;
     if (dev->type <= 4) {
-        fregs[0x76] = fregs[0x77] = (dev->type > 1) ? 0x04 : 0x0c;
+        fregs[0x76] = fregs[0x77] = ((dev->type == 4) && (dev->rev == 1)) ? 0x0c : ((dev->type > 1) ? 0x04 : 0x0c);
     }
     fregs[0x78] = (dev->type < 4) ? 0x02 : 0x00;
     fregs[0xa0] = (dev->type < 4) ? 0x08 : 0x00;
@@ -2122,6 +2139,14 @@ piix_reset_hard(piix_t *dev)
     if (dev->type == 4) {
         fregs[0xf8] = 0x30;
         fregs[0xf9] = 0x0f;
+    }
+    if ((dev->type == 4) && (dev->rev == 1)) {
+        /* Undocumented F8h/F9h read 28h/0Fh on all four functions of the PIIX4 in a
+           ThinkPad 380XD (the IDE function reads 30h/0Fh on a Dell OptiPlex Gn+) [M]. */
+        for (int f = 0; f < 4; f++) {
+            dev->regs[f][0xf8] = 0x28;
+            dev->regs[f][0xf9] = 0x0f;
+        }
     }
     if ((dev->type == 1) && (dev->rev == 2))
         dev->max_func = 0; /* It starts with IDE disabled, then enables it. */
