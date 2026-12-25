@@ -2052,6 +2052,12 @@ i4x0_init(const device_t *info)
             regs[0x03] = 0x71; /* 82439TX */
             regs[0x08] = 0x01;
             regs[0x52] = 0xb2; /* 512 kB PLB cache, set to 0x42 for 256 kB */
+            /* The 380XD (2635-8AU) reads CC = 81h after POST with the BIOS only setting
+               FLCE and clearing SCFMI, so its straps were 512 KB (SCS 10) and a single
+               bank of pipelined burst SRAM (L2SRAMT 00): 82h, not the 11 in bits 5:4
+               that the other boards here use [M, ICET18WW, 2026-12-24; D 82439TX 3.1.15]. */
+            if (machines[machine].init == machine_at_tp380xd_mmx_init)
+                regs[0x52] = 0x82;
             regs[0x53] = 0x14;
             regs[0x56] = 0x52;
             regs[0x57] = 0x01;

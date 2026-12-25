@@ -3134,7 +3134,10 @@ neomagic_in(uint16_t addr, void *priv)
         if (index == 9) {
             value = dev->gr[9];
         } else if (dev->gr[9] != 0x26) {
-            value = 0xff;
+            /* Locked reads of GR17 and GR1D (and GR09 as found) return 00h on the
+               NM2160 of a 2635-8AU [M, XDPANEL 2026-12-24]. The FFh for the other
+               models has no measurement behind it. */
+            value = (dev->model == NEOMAGIC_NM2160) ? 0x00 : 0xff;
         } else {
             switch (index) {
                 case 0x40:
