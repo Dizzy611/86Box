@@ -1840,6 +1840,10 @@ i4x0_reset(void *priv)
     if (dev->type >= INTEL_430NX) {
         for (uint8_t i = 0; i < 4; i++)
             dev->regs[0x68 + i] = 0x00;
+        /* Undocumented 69h reads 03h after POST on a ThinkPad 380XD, and its BIOS does
+           not write it, so it is the reset value [M]. */
+        if ((dev->type == INTEL_430TX) && (machines[machine].init == machine_at_tp380xd_mmx_init))
+            dev->regs[0x69] = 0x03;
     }
 
     dev->smram_locked = 0;
@@ -1861,10 +1865,24 @@ i4x0_reset(void *priv)
     }
 }
 
+/* A configuration cycle that no device claims is master-aborted, which sets PCISTS
+   bit 13 (RMAS) [D 82439TX 3.1.7]. The ThinkPad 380XD's host bridge reads it set
+   after POST while the emulator never set it [M]. */
+static void
+i4x0_master_abort(void *priv)
+{
+    i4x0_t *dev = (i4x0_t *) priv;
+
+    dev->regs[0x07] |= 0x20;
+}
+
 static void
 i4x0_close(void *priv)
 {
     i4x0_t *dev = (i4x0_t *) priv;
+
+    if (machines[machine].init == machine_at_tp380xd_mmx_init)
+        pci_set_master_abort_callback(NULL, NULL);
 
     smram_del(dev->smram_high);
     smram_del(dev->smram_low);
@@ -2058,6 +2076,16 @@ i4x0_init(const device_t *info)
                that the other boards here use [M, ICET18WW, 2026-12-24; D 82439TX 3.1.15]. */
             if (machines[machine].init == machine_at_tp380xd_mmx_init)
                 regs[0x52] = 0x82;
+            if (machines[machine].init == machine_at_tp380xd_mmx_init) {
+                /* Registers the 82439TX datasheet does not list that read non-zero on a
+                   ThinkPad 380XD after POST; its BIOS's host table does not write them [M]. */
+                regs[0x69] = 0x03;
+                regs[0x74] = 0x0e;
+                regs[0x78] = 0x23;
+                regs[0xf8] = 0x20;
+                regs[0xf9] = 0x0f;
+                regs[0xfd] = 0x20;
+            }
             regs[0x53] = 0x14;
             regs[0x56] = 0x52;
             regs[0x57] = 0x01;
@@ -2242,6 +2270,10 @@ i4x0_init(const device_t *info)
     }
 
     pci_add_card(PCI_ADD_NORTHBRIDGE, i4x0_read, i4x0_write, dev, &dev->pci_slot);
+
+    /* Only this board is known to report it, so only this board models it for now. */
+    if ((dev->type == INTEL_430TX) && (machines[machine].init == machine_at_tp380xd_mmx_init))
+        pci_set_master_abort_callback(i4x0_master_abort, dev);
 
     /* CC.FLCE (52h bit 0) gates KEN#; it resets clear, so the caches stay
        off until the BIOS sets it. */

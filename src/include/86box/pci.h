@@ -269,6 +269,7 @@ extern uint32_t    pci_base;
 extern uint32_t    pci_size;
 
 extern void        pci_set_irq_routing(int pci_int, int irq);
+extern void        pci_set_master_abort_callback(void (*cb)(void *priv), void *priv);
 extern void        pci_set_irq_level(int pci_int, int level);
 extern void        pci_enable_mirq(int mirq);
 extern void        pci_set_mirq_routing(int mirq, uint8_t irq);

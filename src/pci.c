@@ -97,6 +97,17 @@ static uint8_t     next_pci_card = 0;
 static uint8_t     normal_pci_cards = 0;
 static uint8_t     next_normal_pci_card = 0;
 static uint8_t     pci_card_to_slot_mapping[256][PCI_CARDS_NUM];
+
+/* Called when a configuration cycle finds no device (master abort); set by the host bridge. */
+static void      (*pci_master_abort_cb)(void *priv) = NULL;
+static void       *pci_master_abort_priv            = NULL;
+
+void
+pci_set_master_abort_callback(void (*cb)(void *priv), void *priv)
+{
+    pci_master_abort_cb   = cb;
+    pci_master_abort_priv = priv;
+}
 static uint8_t     pci_bus_number_to_index_mapping[256];
 static uint8_t     pci_irqs[PCI_IRQS_NUM];
 static uint8_t     pci_irq_level[PCI_IRQS_NUM];
@@ -794,7 +805,8 @@ pci_reg_write(uint16_t port, uint8_t val)
     if (slot != PCI_CARD_INVALID) {
         if (pci_cards[slot].write)
             pci_cards[slot].write(pci_func, pci_index | (port & 0x03), pci_access_len, val, pci_cards[slot].priv);
-    }
+    } else if (pci_master_abort_cb != NULL)
+        pci_master_abort_cb(pci_master_abort_priv);
     pci_log("PCI: [WB] Mechanism #%i, slot %02X, %s card %02X:%02X, function %02X, index %02X, length %i = %02X\n",
             (port >= 0xc000) ? 2 : 1, slot,
             (slot == PCI_CARD_INVALID) ? "non-existent" : (pci_cards[slot].write ? "used" : "unused"),
@@ -1048,7 +1060,8 @@ pci_reg_read(uint16_t port)
     if (slot != PCI_CARD_INVALID) {
         if (pci_cards[slot].read)
             ret = pci_cards[slot].read(pci_func, pci_index | (port & 0x03), pci_access_len, pci_cards[slot].priv);
-    }
+    } else if (pci_master_abort_cb != NULL)
+        pci_master_abort_cb(pci_master_abort_priv);
     pci_log("PCI: [RB] Mechanism #%i, slot %02X, %s card %02X:%02X, function %02X, index %02X, length %i = %02X\n",
             (port >= 0xc000) ? 2 : 1, slot,
             (slot == PCI_CARD_INVALID) ? "non-existent" : (pci_cards[slot].read ? "used" : "unused"),
