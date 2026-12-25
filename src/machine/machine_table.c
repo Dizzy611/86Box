@@ -29224,9 +29224,10 @@ const machine_t machines[] = {
         .pcmcia_device            = &pcic_pci1250a_device,
         .aliases                  = { "IBM 2635-380Z", "" }
     },
-    /* ThinkPad 380XD, Pentium MMX board (ICET31WW): the 380Z's board family
-       with the MMC-1 module's 430TX, PIIX4 and the NM2160. 32 MiB onboard EDO
-       plus one 144-pin EDO slot (8, 16, 32 or 64 MiB). */
+    /* ThinkPad 380XD, Pentium MMX board (ICET31WW, or the delivered unit's
+       ICET18WW): the 380Z's board family with the MMC-1 module's 430TX, PIIX4
+       and the NM2160. 32 MiB onboard EDO plus one 144-pin EDO slot (8, 16, 32
+       or 64 MiB). */
     {
         .name              = "[i430TX] IBM ThinkPad 380XD (Pentium MMX)",
         .internal_name     = "tp380xd_mmx",
@@ -29267,7 +29268,7 @@ const machine_t machines[] = {
         .kbc_p1                   = 0x00000cf0,
         .gpio                     = 0xffffffff,
         .gpio_acpi                = 0xffffffff,
-        .device                   = &tp380xd_device,
+        .device                   = &tp380xd_mmx_device,
         .kbd_device               = NULL,
         .fdc_device               = NULL,
         .vid_device               = &neomagic_nm2160_onboard_device,

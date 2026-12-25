@@ -546,6 +546,7 @@ extern int             machine_pc9801da_init(const machine_t *);
 #ifdef EMU_DEVICE_H
 extern const device_t tp380d_device;
 extern const device_t tp380xd_device;
+extern const device_t tp380xd_mmx_device;
 extern const device_t pc9801vx_device;
 extern const device_t pc9801bx4_device;
 extern const device_t pc9821xe10_device;

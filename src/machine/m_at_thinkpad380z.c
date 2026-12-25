@@ -797,11 +797,16 @@ tp380xd_add_asic(const machine_t *model)
 int
 machine_at_tp380xd_mmx_init(const machine_t *model)
 {
-    int ret;
+    int         ret;
+    const char *fn;
 
-    /* Unmodified 512 KiB ICET31WW flash ($0028000.FL1); file offset = flash offset [B]. */
-    ret = bios_load_linear("roms/machines/tp380xd/icet31ww.bin",
-                           0x00080000, 524288, 0);
+    /* Unmodified 512 KiB flash image of the selected BIOS: ICET31WW
+       ($0028000.FL1, the default) or the ICET18WW the delivered unit runs;
+       file offset = flash offset [B, M]. */
+    device_context(model->device);
+    fn  = device_get_bios_file(model->device, device_get_config_bios("bios"), 0);
+    ret = bios_load_linear(fn, 0x00080000, 524288, 0);
+    device_context_restore();
 
     if (bios_only || !ret)
         return ret;
@@ -922,6 +927,73 @@ static const device_config_t tp380xd_config[] = {
     },
     { .name = "", .description = "", .type = CONFIG_END }
     // clang-format on
+};
+
+/* The MMX board has two BIOS images: the ICET31WW the 380Z line was built from,
+   and the ICET18WW (97H4595, 01/22/98) read from the delivered unit's flash
+   (ledger XD33, XD41). The device keeps the name of tp380xd_device so that the
+   Fn setting stays in the same configuration section. The BIOS entry must
+   come first for machine_device_available(). */
+static const device_config_t tp380xd_mmx_config[] = {
+    // clang-format off
+    {
+        .name           = "bios",
+        .description    = "BIOS Version",
+        .type           = CONFIG_BIOS,
+        .default_string = "icet31ww",
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = {
+            {
+                .name          = "ICET31WW (12/03/99)",
+                .internal_name = "icet31ww",
+                .bios_type     = BIOS_NORMAL,
+                .files_no      = 1,
+                .local         = 0,
+                .size          = 524288,
+                .files         = { "roms/machines/tp380xd/icet31ww.bin", "" }
+            },
+            {
+                .name          = "ICET18WW (01/22/98)",
+                .internal_name = "icet18ww",
+                .bios_type     = BIOS_NORMAL,
+                .files_no      = 1,
+                .local         = 0,
+                .size          = 524288,
+                .files         = { "roms/machines/tp380xd/icet18ww.bin", "" }
+            },
+            { .files_no = 0 }
+        },
+    },
+    {
+        .name           = "fn_keys",
+        .description    = "Win acts as Fn (resume from suspend)",
+        .type           = CONFIG_BINARY,
+        .default_string = NULL,
+        .default_int    = 0,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = { { 0 } },
+        .bios           = { { 0 } }
+    },
+    { .name = "", .description = "", .type = CONFIG_END }
+    // clang-format on
+};
+
+const device_t tp380xd_mmx_device = {
+    .name          = "IBM ThinkPad 380XD",
+    .internal_name = "tp380xd_mmx",
+    .flags         = 0,
+    .local         = 0,
+    .init          = NULL,
+    .close         = NULL,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = tp380xd_mmx_config
 };
 
 const device_t tp380xd_device = {

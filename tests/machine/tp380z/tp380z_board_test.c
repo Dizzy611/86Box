@@ -123,6 +123,20 @@ int (*keyboard_fn_handler)(int key) = NULL;
 void device_context(const device_t *dev) { (void) dev; }
 void device_context_restore(void) { }
 int  machine_get_config_int(char *s) { (void) s; return 0; }
+/* BIOS selection: the test picks the internal name; the file lookup walks the real device table. */
+static const char *stub_bios_sel = "icet31ww";
+const char *device_get_config_bios(const char *s) { (void) s; return stub_bios_sel; }
+const char *device_get_bios_file(const device_t *dev, const char *internal_name, unsigned int file_no)
+{
+    for (const device_config_t *c = dev ? dev->config : NULL; c && c->type != CONFIG_END; c++) {
+        if (c->type != CONFIG_BIOS)
+            continue;
+        for (const device_config_bios_t *b = c->bios; b->name && b->internal_name && b->files_no; b++)
+            if (!strcmp(b->internal_name, internal_name))
+                return (file_no < b->files_no) ? b->files[file_no] : NULL;
+    }
+    return NULL;
+}
 void runctl_call(void (*fn)(void *arg), void *arg) { fn(arg); }
 void runctl_resume(run_pause_t reason) { (void) reason; }
 uint32_t runctl_pause_reasons(void) { return 0; }
@@ -598,12 +612,25 @@ test_tp380xd_mmx(void)
 {
     machine_t model = { 0 };
 
+    model.device = &tp380xd_mmx_device;
     added_count = slot_count = 0;
     stub_bios_ret = 0;
     pit_mode_word_keeps_count = 0;
     CHECK(machine_at_tp380xd_mmx_init(&model) == 0, "380XD MMX: missing ROM fails");
     CHECK(!strcmp(stub_bios_path, "roms/machines/tp380xd/icet31ww.bin"), "380XD MMX loads ICET31WW");
     CHECK(added_count == 0 && slot_count == 0, "380XD MMX: missing ROM adds no devices");
+
+    /* The BIOS option: ICET18WW (the delivered unit's) is selectable, the BIOS entry comes first
+       (machine_device_available() only looks at the first entry) and the Fn setting keeps the
+       section name of the board's other device. */
+    stub_bios_sel = "icet18ww";
+    CHECK(machine_at_tp380xd_mmx_init(&model) == 0, "380XD MMX: missing ICET18WW fails");
+    CHECK(!strcmp(stub_bios_path, "roms/machines/tp380xd/icet18ww.bin"), "380XD MMX loads ICET18WW when selected");
+    stub_bios_sel = "icet31ww";
+    CHECK(tp380xd_mmx_device.config[0].type == CONFIG_BIOS && !strcmp(tp380xd_mmx_device.config[0].default_string, "icet31ww"),
+          "380XD MMX: BIOS option first, ICET31WW the default");
+    CHECK(!strcmp(tp380xd_mmx_device.config[1].name, "fn_keys") && !strcmp(tp380xd_mmx_device.name, tp380xd_device.name),
+          "380XD MMX: Fn setting stays in the board's config section");
 
     bios_only = 1;
     stub_bios_ret = 1;
