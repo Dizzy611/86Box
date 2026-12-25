@@ -113,6 +113,7 @@ typedef struct tp380z_ec_t {
     uint8_t    regs[256];
     uint8_t    eeprom[256];
     int        dirty;
+    int        xd_mmx; /* Use the values read from the 380XD MMX unit. */
     char       path[1024];
 } tp380z_ec_t;
 
@@ -281,7 +282,9 @@ tp380z_ec_transfer(void *priv)
            a fixed 40 C: the laptop's zones and temperatures are unmeasured.
            The H8 also posts event 35h on completion; the event queue is not
            modelled. */
-        const uint16_t temp = (40 + 273) * 10;
+        /* [M] The 380XD MMX read 23.0 C on an idle machine after a cold
+           boot, one zone; one reading, not a thermal model. */
+        const uint16_t temp = ((ec->xd_mmx ? 23 : 40) + 273) * 10;
 
         memset(&regs[0x54], 0, 16);
         regs[0x54] = temp & 0xff;
@@ -603,6 +606,24 @@ tp380z_fn_tick(void *priv)
     timer_on_auto(&dev->fn_timer, 4000.0);
 }
 
+/* [M] The 380XD MMX unit's controller (EWET05WW), read from its RAM at the
+   DOS prompt on AC with no battery: the identity it keeps at E0h-FFh, and 36h
+   with the lid open. [I] The meaning of 36h bits 4 and 5 is unread; bit 4 is
+   the AC input on the 380Z's controller. EBh, a counter, is not modelled. */
+static void
+tp380xd_mmx_ec_reset(tp380z_ec_t *ec)
+{
+    memcpy(&ec->regs[0xe0], "11/22/97", 8);
+    ec->regs[0xe8] = 0x01;
+    ec->regs[0xe9] = 0x05;
+    ec->regs[0xea] = 0x28;
+    ec->regs[0xec] = 0x10;
+    ec->regs[0xed] = 0x00;
+    memcpy(&ec->regs[0xf0], "EWET05WW", 8);
+    memcpy(&ec->regs[0xf8], "16:09:32", 8);
+    ec->regs[0x36] = 0x34;
+}
+
 static void
 tp380z_asic_reset(void *priv)
 {
@@ -627,6 +648,8 @@ tp380z_asic_reset(void *priv)
        The DSDT does not use these bits. */
     dev->ec.regs[0x34] = 0x10;
     dev->ec.regs[0x35] = 0x04;
+    if (dev->ec.xd_mmx)
+        tp380xd_mmx_ec_reset(&dev->ec);
 
     dev->i2cb_index = 0;
     dev->aci        = 0;
@@ -805,7 +828,7 @@ machine_at_tp380z_init(const machine_t *model)
 
 /* The 380XD boards' ASIC/EC, with the optional Win-as-Fn key: a PC keyboard
    has no Fn key, and Fn is what wakes the laptop from suspend. */
-static void
+static tp380z_asic_t *
 tp380xd_add_asic(const machine_t *model)
 {
     tp380z_asic_t *asic = device_add(&tp380z_asic_device);
@@ -817,6 +840,8 @@ tp380xd_add_asic(const machine_t *model)
         keyboard_fn_handler = tp380z_fn_key;
         timer_on_auto(&asic->fn_timer, 4000.0);
     }
+
+    return asic;
 }
 
 /* IBM ThinkPad 380XD, Pentium MMX board (ICET31WW, planar ID 2Ch). The MMC-1
@@ -878,7 +903,9 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
     /* [B] POST writes the PC97338 configuration (index 52h first, then
        double writes) as on the 380Z; the PC87338 model stands in (ledger XD10). */
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
-    tp380xd_add_asic(model);
+    tp380z_asic_t *asic = tp380xd_add_asic(model);
+    asic->ec.xd_mmx     = 1;
+    tp380xd_mmx_ec_reset(&asic->ec);
     /* [M] Controller, keyboard ID (AB 84) and stick of the MMX unit. */
     kbc_at_set_tp380xd(1);
     keyboard_at_set_id(0x84);
