@@ -130,6 +130,10 @@
 #define NVR_RTC8088             (NVR_IRQ_CONFIG | NVR_ADDR_CONFIG | \
                                  NVR_CENTURY_AT | FLAG_NO_NMI | FLAG_FIXED_SIZE)
 
+/* Register D's VRT bit is latched when the time is set (the end of a SET cycle) and not by
+   reading it. Parameter bit 48, above the interrupt byte. */
+#define NVR_VRT_ON_SET        (1ULL << 48)
+
 #ifdef _TIMER_H_
 /* Define a generic RTC/NVRAM device. */
 typedef struct _nvr_ {

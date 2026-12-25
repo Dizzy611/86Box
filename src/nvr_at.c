@@ -322,6 +322,7 @@ typedef struct local_t {
 
     uint16_t  flags;
     uint16_t  default_addr;
+    uint8_t   vrt_on_set;
 
     uint16_t  addr[8];
 
@@ -764,6 +765,15 @@ nvr_write(uint16_t addr, uint8_t val, void *priv)
             *bank_reg = val;
         else
             nvr_reg_write(local->addr[addr_id], val, priv);
+
+        /* Where VRT is latched by setting the time and not by reading it, writing the
+           time (seconds, minutes, hours, day of week, day, month or year) validates the
+           RAM and time. */
+        if (local->vrt_on_set && (local->addr[addr_id] <= RTC_YEAR) && (local->addr[addr_id] != 1) && (local->addr[addr_id] != 3)
+            && (local->addr[addr_id] != 5) && !(nvr->regs[RTC_REGD] & REGD_VRT)) {
+            nvr->regs[RTC_REGD] |= REGD_VRT;
+            nvr_dosave = 1;
+        }
     } else {
         local->addr[addr_id] = (val & (nvr->size - 1));
         /* Some chipsets use a 256 byte NVRAM but ports 70h and 71h always access only 128 bytes. */
@@ -837,7 +847,7 @@ nvr_read(uint16_t addr, void *priv)
                    pulling the PS pin low, so a battery/power-loss event is reported
                    for exactly once. */
                 ret = nvr->regs[RTC_REGD] & REGD_VRT;
-                if ((nvr->regs[RTC_REGD] & REGD_VRT) != REGD_VRT) {
+                if (!local->vrt_on_set && ((nvr->regs[RTC_REGD] & REGD_VRT) != REGD_VRT)) {
                     nvr->regs[RTC_REGD] = (nvr->regs[RTC_REGD] & 0x7f) | REGD_VRT;
                     nvr_dosave          = 1;
                 }
@@ -1059,6 +1069,12 @@ nvr_reset(nvr_t *nvr)
        read of Register D latches it back to 1, so a machine with no saved NVR reports
        a battery/configuration error exactly once. */
     nvr->regs[RTC_REGD] = 0x00;
+
+    /* Where the RTC loses its power on every cold start, the BIOS of a ThinkPad 380XD offers
+       1998.01.01 00:00 when asking for the date and time, and nothing the model knows says
+       why: the RTC's own power-up contents are not known [M]. */
+    if (local->vrt_on_set)
+        nvr->regs[RTC_YEAR] = RTC_BCD(98);
 }
 
 /* Process after loading from file. */
@@ -1312,6 +1328,7 @@ nvr_at_init(const device_t *info)
     local->lock         = (uint8_t *) calloc(1, nvr->size);
 
     local->flags        = info->local & 0xffff;
+    local->vrt_on_set = (info->local >> 48) & 0x01;
     local->cent         = (info->local >> 16) & 0xff;
     local->default_addr = (info->local >> 24) & 0xffff;
     local->def          = (local->flags & FLAG_ZERO_DEFAULT) ? 0x00 : 0xff;

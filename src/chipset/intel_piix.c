@@ -2560,6 +2560,11 @@ piix_init(const device_t *info)
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4_AMI_1995J);
         else if (info->local & PIIX4_NVR_AMI_1995)
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4_AMI_1995);
+        else if ((dev->type == 4) && (dev->rev == 1))
+            /* A ThinkPad 380XD with a dead backup battery reports the lost RTC power (161)
+               on every cold start: VRT stays clear through the whole first POST and the clock
+               validates only once the time is set [M; that setting latches it is inferred]. */
+            dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) (NVR_PIIX4 | NVR_VRT_ON_SET));
         else
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4);
         dev->smbus = device_add(&piix4_smbus_device);
