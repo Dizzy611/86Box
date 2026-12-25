@@ -3506,6 +3506,12 @@ neomagic_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
         case 0x3d:
             value = PCI_INTA;
             break;
+        case 0x3e: /* MIN_GNT and MAX_LAT: read from an NM2160 on a ThinkPad 380XD [M] */
+            value = (dev->model == NEOMAGIC_NM2160) ? 0x10 : 0;
+            break;
+        case 0x3f:
+            value = (dev->model == NEOMAGIC_NM2160) ? 0xff : 0;
+            break;
         default:
             value = 0;
             break;
