@@ -43,6 +43,15 @@ kbc_at_dev_log(const char *fmt, ...)
 #    define kbc_at_dev_log(fmt, ...)
 #endif
 
+static const kbc_at_dev_timing_t *dev_timing[2] = { NULL, NULL };
+
+/* NULL restores the emulation's own timing. */
+void
+kbc_at_dev_set_timing(uint8_t inst, const kbc_at_dev_timing_t *timing)
+{
+    dev_timing[inst & 1] = timing;
+}
+
 /* The main queue is shared between threads: the keyboard's scan codes are
    added from the UI (or automation) thread through keyboard_send, while the
    emulation thread drains it in kbc_at_dev_poll() and empties it on resets and
@@ -117,6 +126,44 @@ kbc_at_dev_poll_main_queue(atkbc_dev_t *dev)
 }
 
 static void
+kbc_at_dev_process(atkbc_dev_t *dev)
+{
+    const kbc_at_dev_timing_t *timing = dev_timing[dev->inst];
+    const uint8_t              val    = dev->port->dat;
+
+    kbc_at_dev_queue_reset(dev, 0);
+    dev->process_cmd(dev);
+    dev->port->wantcmd = 0;
+
+    if (timing != NULL)
+        dev->hold = (val == timing->special) ? timing->special_first : timing->first;
+    else
+        dev->hold = 0;
+}
+
+/* Send the next byte of a command's answer once it is due. */
+static void
+kbc_at_dev_poll_cmd_queue(atkbc_dev_t *dev)
+{
+    if ((dev->port->out_new != -1) || (dev->cmd_queue_start == dev->cmd_queue_end))
+        return;
+
+    if (dev->hold > 0) {
+        dev->hold--;
+        return;
+    }
+
+    kbc_at_dev_log("%s: %02X (CMD ) on channel 1\n", dev->name, dev->cmd_queue[dev->cmd_queue_start]);
+    dev->port->out_new = dev->cmd_queue[dev->cmd_queue_start];
+    if (dev->port->out_new != 0xfe)
+        dev->last_scan_code = dev->port->out_new;
+    dev->cmd_queue_start = (dev->cmd_queue_start + 1) & 0xf;
+
+    if (dev_timing[dev->inst] != NULL)
+        dev->hold = dev_timing[dev->inst]->next;
+}
+
+static void
 kbc_at_dev_poll(void *priv)
 {
     atkbc_dev_t *dev = (atkbc_dev_t *) priv;
@@ -126,9 +173,7 @@ kbc_at_dev_poll(void *priv)
             /* Process the command if needed and then return to main loop #2. */
             if (dev->port->wantcmd) {
                 kbc_at_dev_log("%s: Processing keyboard command %02X...\n", dev->name, dev->port->dat);
-                kbc_at_dev_queue_reset(dev, 0);
-                dev->process_cmd(dev);
-                dev->port->wantcmd    = 0;
+                kbc_at_dev_process(dev);
             } else
                 dev->state = DEV_STATE_MAIN_2;
             break;
@@ -142,21 +187,13 @@ kbc_at_dev_poll(void *priv)
             /* If host wants to send command while we're sending a byte to host, process the command. */
             if (dev->port->wantcmd) {
                 kbc_at_dev_log("%s: Processing keyboard command %02X...\n", dev->name, dev->port->dat);
-                kbc_at_dev_queue_reset(dev, 0);
-                dev->process_cmd(dev);
-                dev->port->wantcmd    = 0;
+                kbc_at_dev_process(dev);
                 break;
             }
             fallthrough;
         case DEV_STATE_MAIN_WANT_IN:
             /* Output command response and then return to main loop #2. */
-            if ((dev->port->out_new == -1) && (dev->cmd_queue_start != dev->cmd_queue_end)) {
-                kbc_at_dev_log("%s: %02X (CMD ) on channel 1\n", dev->name, dev->cmd_queue[dev->cmd_queue_start]);
-                dev->port->out_new   = dev->cmd_queue[dev->cmd_queue_start];
-                if (dev->port->out_new != 0xfe)
-                    dev->last_scan_code = dev->port->out_new;
-                dev->cmd_queue_start = (dev->cmd_queue_start + 1) & 0xf;
-            }
+            kbc_at_dev_poll_cmd_queue(dev);
             if (dev->cmd_queue_start == dev->cmd_queue_end)
                 dev->state++;
             break;
@@ -164,9 +201,7 @@ kbc_at_dev_poll(void *priv)
             /* Wait for host data. */
             if (dev->port->wantcmd) {
                 kbc_at_dev_log("%s: Processing keyboard command %02X parameter %02X...\n", dev->name, dev->command, dev->port->dat);
-                kbc_at_dev_queue_reset(dev, 0);
-                dev->process_cmd(dev);
-                dev->port->wantcmd    = 0;
+                kbc_at_dev_process(dev);
             } else if (dev->stream_while_waiting)
                 kbc_at_dev_poll_main_queue(dev);
             break;
@@ -176,15 +211,11 @@ kbc_at_dev_poll(void *priv)
             break;
         case DEV_STATE_MAIN_WANT_EXECUTE_BAT:
             /* Output command response and then return to main loop #2. */
-            if ((dev->port->out_new == -1) && (dev->cmd_queue_start != dev->cmd_queue_end)) {
-                kbc_at_dev_log("%s: %02X (CMD ) on channel 1\n", dev->name, dev->cmd_queue[dev->cmd_queue_start]);
-                dev->port->out_new   = dev->cmd_queue[dev->cmd_queue_start];
-                if (dev->port->out_new != 0xfe)
-                    dev->last_scan_code = dev->port->out_new;
-                dev->cmd_queue_start = (dev->cmd_queue_start + 1) & 0xf;
-            }
-            if (dev->cmd_queue_start == dev->cmd_queue_end)
+            kbc_at_dev_poll_cmd_queue(dev);
+            if (dev->cmd_queue_start == dev->cmd_queue_end) {
                 dev->state = DEV_STATE_EXECUTE_BAT;
+                dev->hold  = (dev_timing[dev->inst] != NULL) ? dev_timing[dev->inst]->bat : 0;
+            }
             break;
         default:
             break;
@@ -200,6 +231,7 @@ kbc_at_dev_reset(atkbc_dev_t *dev, int do_fa)
     kbc_at_dev_queue_reset(dev, 1);
 
     dev->last_scan_code = 0x00;
+    dev->hold           = 0;
 
     *dev->scan = 1;
 
@@ -229,6 +261,7 @@ kbc_at_dev_init(uint8_t inst)
     dev->queue_lock = thread_create_mutex();
 
     dev->port = kbc_at_ports[inst];
+    dev->inst = inst & 1;
 
     if (dev->port != NULL) {
         dev->port->priv = dev;

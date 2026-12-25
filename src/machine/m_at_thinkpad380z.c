@@ -655,6 +655,19 @@ tp380z_asic_reset(void *priv)
     }
 }
 
+/* [M] Reply latencies of the 380XD's keyboard and stick (2635-8AU), in 100 us
+   polls beyond the emulation's own: the stick takes 5.7 ms to its first byte
+   (4.6 ms to the FAh of a reset), 2.5 ms between bytes and 57 ms over its self
+   test; the keyboard 0.66 ms between bytes and 1.3 ms to echo EEh. The
+   keyboard's reset was not timed. [I] Stream packets, not measured, keep the
+   emulation's timing. */
+static const kbc_at_dev_timing_t tp380xd_kbd_timing = {
+    .first = 0, .next = 5, .bat = 0, .special = 0xee, .special_first = 9
+};
+static const kbc_at_dev_timing_t tp380xd_stick_timing = {
+    .first = 53, .next = 23, .bat = 562, .special = 0xff, .special_first = 43
+};
+
 /* [M] TrackPoint RAM of the 380XD (2635-8AU), read with E2h 80h at the DOS
    prompt after POST; 90h-FFh read 00h. [I] Taken as the power-on contents. */
 static const uint8_t tp380xd_trackpoint_ram[256] = {
@@ -718,6 +731,8 @@ tp380z_asic_close(void *priv)
     mouse_ps2_trackpoint_wire(0, 1);
     mouse_ps2_trackpoint_ram(NULL);
     kbc_at_set_tp380xd(0);
+    kbc_at_dev_set_timing(0, NULL);
+    kbc_at_dev_set_timing(1, NULL);
     keyboard_at_set_id(0);
     spd_modules[0] = spd_modules[1] = NULL;
     free(dev);
@@ -868,6 +883,8 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
     kbc_at_set_tp380xd(1);
     keyboard_at_set_id(0x84);
     mouse_ps2_trackpoint_ram(tp380xd_trackpoint_ram);
+    kbc_at_dev_set_timing(0, &tp380xd_kbd_timing);
+    kbc_at_dev_set_timing(1, &tp380xd_stick_timing);
 
     tp380z_log("TP380XD: PCI slots registered (00=430TX, 02=PCI1250A, 03=NM2160, 06=PIIX4)\n");
 

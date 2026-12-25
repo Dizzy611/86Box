@@ -119,6 +119,17 @@ typedef struct kbc_at_port_t {
     void (*poll)(void *priv);
 } kbc_at_port_t;
 
+/* Reply latencies a machine measured on its own keyboard or pointing device,
+   in device polls (100 us) added to the emulation's own. Scan codes and stream
+   packets are not delayed. */
+typedef struct kbc_at_dev_timing_t {
+    uint16_t first;         /* before the first byte answering a command */
+    uint16_t next;          /* between the bytes of one answer */
+    uint16_t bat;           /* between the reset command's FAh and its AAh */
+    uint8_t  special;       /* a command with its own first delay */
+    uint16_t special_first;
+} kbc_at_dev_timing_t;
+
 /* Used by the AT / PS/2 common device, keyboard, and mouse. */
 typedef struct atkbc_dev_t {
     const char *name; /* name of this device */
@@ -164,6 +175,9 @@ typedef struct atkbc_dev_t {
     void    (*execute_bat)(void *priv);
 
     kbc_at_port_t *port;
+
+    uint8_t  inst; /* port number: 0 keyboard, 1 auxiliary */
+    uint16_t hold; /* polls before the next reply byte */
 } atkbc_dev_t;
 
 typedef struct scancode {
@@ -344,6 +358,7 @@ extern void     keyboard_set_is_amstrad(int ams);
 extern void     kbc_at_set_ps2(void *priv, uint8_t ps2);
 extern void     kbc_at_set_tp380xd(int on);
 extern void     keyboard_at_set_id(uint8_t second);
+extern void     kbc_at_dev_set_timing(uint8_t inst, const kbc_at_dev_timing_t *timing);
 extern uint8_t  kbc_at_read_p(void *priv, uint8_t port, uint8_t mask);
 extern void     kbc_at_write_p(void *priv, uint8_t port, uint8_t mask, uint8_t val);
 
