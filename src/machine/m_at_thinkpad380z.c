@@ -933,14 +933,16 @@ static const device_config_t tp380xd_config[] = {
    and the ICET18WW (97H4595, 01/22/98) read from the delivered unit's flash
    (ledger XD33, XD41). The device keeps the name of tp380xd_device so that the
    Fn setting stays in the same configuration section. The BIOS entry must
-   come first for machine_device_available(). */
+   come first for machine_device_available(). The saved CMOS, EEPROM and flash
+   files are named after the selected BIOS, so the ICET31WW entry keeps the
+   machine's own name and existing machines keep their saved state. */
 static const device_config_t tp380xd_mmx_config[] = {
     // clang-format off
     {
         .name           = "bios",
         .description    = "BIOS Version",
         .type           = CONFIG_BIOS,
-        .default_string = "icet31ww",
+        .default_string = "tp380xd_mmx",
         .default_int    = 0,
         .file_filter    = NULL,
         .spinner        = { 0 },
@@ -948,7 +950,7 @@ static const device_config_t tp380xd_mmx_config[] = {
         .bios           = {
             {
                 .name          = "ICET31WW (12/03/99)",
-                .internal_name = "icet31ww",
+                .internal_name = "tp380xd_mmx",
                 .bios_type     = BIOS_NORMAL,
                 .files_no      = 1,
                 .local         = 0,

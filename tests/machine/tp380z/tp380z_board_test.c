@@ -124,7 +124,7 @@ void device_context(const device_t *dev) { (void) dev; }
 void device_context_restore(void) { }
 int  machine_get_config_int(char *s) { (void) s; return 0; }
 /* BIOS selection: the test picks the internal name; the file lookup walks the real device table. */
-static const char *stub_bios_sel = "icet31ww";
+static const char *stub_bios_sel = "tp380xd_mmx";
 const char *device_get_config_bios(const char *s) { (void) s; return stub_bios_sel; }
 const char *device_get_bios_file(const device_t *dev, const char *internal_name, unsigned int file_no)
 {
@@ -626,9 +626,9 @@ test_tp380xd_mmx(void)
     stub_bios_sel = "icet18ww";
     CHECK(machine_at_tp380xd_mmx_init(&model) == 0, "380XD MMX: missing ICET18WW fails");
     CHECK(!strcmp(stub_bios_path, "roms/machines/tp380xd/icet18ww.bin"), "380XD MMX loads ICET18WW when selected");
-    stub_bios_sel = "icet31ww";
-    CHECK(tp380xd_mmx_device.config[0].type == CONFIG_BIOS && !strcmp(tp380xd_mmx_device.config[0].default_string, "icet31ww"),
-          "380XD MMX: BIOS option first, ICET31WW the default");
+    stub_bios_sel = "tp380xd_mmx";
+    CHECK(tp380xd_mmx_device.config[0].type == CONFIG_BIOS && !strcmp(tp380xd_mmx_device.config[0].default_string, "tp380xd_mmx"),
+          "380XD MMX: BIOS option first, ICET31WW (keeping the machine's state file name) the default");
     CHECK(!strcmp(tp380xd_mmx_device.config[1].name, "fn_keys") && !strcmp(tp380xd_mmx_device.name, tp380xd_device.name),
           "380XD MMX: Fn setting stays in the board's config section");
 
