@@ -134,6 +134,9 @@
    reading it. Parameter bit 48, above the interrupt byte. */
 #define NVR_VRT_ON_SET        (1ULL << 48)
 
+/* Update-in-progress lasts 1.10 ms in total instead of 2.228 ms. Parameter bit 49. */
+#define NVR_UIP_SHORT         (1ULL << 49)
+
 #ifdef _TIMER_H_
 /* Define a generic RTC/NVRAM device. */
 typedef struct _nvr_ {

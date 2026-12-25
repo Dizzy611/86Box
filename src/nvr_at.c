@@ -323,6 +323,7 @@ typedef struct local_t {
     uint16_t  flags;
     uint16_t  default_addr;
     uint8_t   vrt_on_set;
+    uint16_t  uip_tail; /* us of UIP after the registers change */
 
     uint16_t  addr[8];
 
@@ -507,7 +508,7 @@ timer_update(void *priv)
         }
 
         /* Schedule the end of the update. */
-        local->ecount = 1984ULL * TIMER_USEC;
+        local->ecount = (uint64_t) local->uip_tail * TIMER_USEC;
         timer_set_delay_u64(&local->update_timer, local->ecount);
     } else {
         /*
@@ -1329,6 +1330,7 @@ nvr_at_init(const device_t *info)
 
     local->flags        = info->local & 0xffff;
     local->vrt_on_set = (info->local >> 48) & 0x01;
+    local->uip_tail   = ((info->local >> 49) & 0x01) ? 856 : 1984;
     local->cent         = (info->local >> 16) & 0xff;
     local->default_addr = (info->local >> 24) & 0xffff;
     local->def          = (local->flags & FLAG_ZERO_DEFAULT) ? 0x00 : 0xff;
