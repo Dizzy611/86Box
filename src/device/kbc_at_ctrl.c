@@ -2340,6 +2340,17 @@ write_cmd_toshiba(void *priv, uint8_t val)
     return ret;
 }
 
+/* The ThinkPad 380XD's controller, as measured with its interrupts off:
+   C0h returns 07h, D0h has bits 2, 3, 6 and 7 set, E0h returns 03h, and BBh
+   written with D4h reaches the pointing stick like any other byte [M]. */
+static uint8_t h8_tp380xd = 0;
+
+void
+kbc_at_set_tp380xd(int on)
+{
+    h8_tp380xd = !!on;
+}
+
 static uint8_t
 read_p1(atkbc_t *dev)
 {
@@ -2620,7 +2631,7 @@ kbc_at_process_cmd(void *priv)
 
             case 0xc0: /* read P1 */
                 kbc_at_log("ATkbc: read P1\n");
-                kbc_delay_to_ob(dev, read_p1(dev), 0, 0x00);
+                kbc_delay_to_ob(dev, h8_tp380xd ? 0x07 : read_p1(dev), 0, 0x00);
                 break;
 
             case 0xc1: /*Copy bits 0 to 3 of P1 to status bits 4 to 7*/
@@ -2644,7 +2655,7 @@ kbc_at_process_cmd(void *priv)
                 mask = 0xff;
                 if ((kbc_ven != KBC_VEN_OLIVETTI) && !(dev->misc_flags & FLAG_PS2) && (dev->mem[0x20] & 0x10))
                     mask &= 0xbf;
-                kbc_delay_to_ob(dev, ((dev->p2 & 0xfd) | mem_a20_key) & mask, 0, 0x00);
+                kbc_delay_to_ob(dev, (((dev->p2 & 0xfd) | mem_a20_key) & mask) | (h8_tp380xd ? 0xcc : 0x00), 0, 0x00);
                 break;
 
             case 0xd1: /* write P2 */
@@ -2683,7 +2694,7 @@ kbc_at_process_cmd(void *priv)
 
             case 0xe0: /* read test inputs */
                 kbc_at_log("ATkbc: read test inputs\n");
-                kbc_delay_to_ob(dev, 0x00, 0, 0x00);
+                kbc_delay_to_ob(dev, h8_tp380xd ? 0x03 : 0x00, 0, 0x00);
                 break;
 
             case 0xf0 ... 0xff: /* pulse P2 */
@@ -2781,7 +2792,7 @@ kbc_at_process_cmd(void *priv)
             case 0xd4: /* write to auxiliary port */
                 kbc_at_log("ATkbc: write to auxiliary port (%02X)\n", dev->ib);
 
-                if (dev->ib == 0xbb)
+                if ((dev->ib == 0xbb) && !h8_tp380xd)
                     break;
 
                 if (dev->misc_flags & FLAG_PS2) {

@@ -62,6 +62,15 @@ const uint8_t id_bytes[24][4] = { { 0x00, 0x00, 0x00, 0x00 },    /* XT 83-key */
                                   { 0xab, 0x83, 0x00, 0x00 },    /* PS/2 ABNT2 */
                                   { 0x00, 0x00, 0x00, 0x00 } };
 
+/* A machine whose built-in keyboard answers F2h with another second byte. */
+static uint8_t id_second = 0x00;
+
+void
+keyboard_at_set_id(uint8_t second)
+{
+    id_second = second;
+}
+
 /* Global keyboard flags for scan code set 3:
    bit 0 = repeat, bit 1 = makes break code? */
 uint8_t keyboard_set3_flags[512];
@@ -5896,8 +5905,10 @@ keyboard_at_write(void *priv)
                     if (id_bytes[dev->type][i] == 0)
                         break;
 
-                    kbc_at_dev_queue_add(dev, id_bytes[dev->type][i], 0);
-                    keyboard_at_log("%02X ", id_bytes[dev->type][i]);
+                    const uint8_t id = ((i == 1) && id_second) ? id_second : id_bytes[dev->type][i];
+
+                    kbc_at_dev_queue_add(dev, id, 0);
+                    keyboard_at_log("%02X ", id);
                 }
                 keyboard_at_log("\n");
                 break;

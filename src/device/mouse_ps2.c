@@ -133,10 +133,23 @@ mouse_ps2_log(const char *fmt, ...)
 #    define mouse_ps2_log(fmt, ...)
 #endif
 
+static const uint8_t *tp_image = NULL;
+
+/* A machine whose stick's RAM has been read registers it here (256 bytes). */
+void
+mouse_ps2_trackpoint_ram(const uint8_t *image)
+{
+    tp_image = image;
+}
+
 static void
 mouse_ps2_tp_reset(void)
 {
     memset(&tp, 0x00, sizeof(tp));
+    if (tp_image != NULL) {
+        memcpy(tp.ram, tp_image, sizeof(tp.ram));
+        return;
+    }
     /* Power-on defaults of the documented tunables [I]. */
     tp.ram[0x4a] = 0x00; /* sensitivity [M: 380D] */
     tp.ram[0x4d] = 0x00; /* inertia [M: 380D] */

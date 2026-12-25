@@ -163,6 +163,10 @@ mouse_ps2_trackpoint_wire(int present, int connected)
     tp_wired   = connected;
 }
 
+void mouse_ps2_trackpoint_ram(const uint8_t *image) { (void) image; }
+void kbc_at_set_tp380xd(int on) { (void) on; }
+void keyboard_at_set_id(uint8_t second) { (void) second; }
+
 void
 acpi_gpe_event(int source)
 {
