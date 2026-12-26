@@ -916,6 +916,48 @@ neomagic_overlay_update(neomagic_t *dev)
     svga->fullchange                        = svga->monitor->mon_changeframecount;
 }
 
+/*
+ * The NM2200 DirectDraw driver (NMGCDD5.DLL 4.12.01.5215) places and scales
+ * the overlay through MMIO and leaves only the control and colour key to the
+ * graphics registers. It packs GRb1-GRb6 into two dwords, high byte first, and
+ * gives the source address and pitch in bytes, the steps as words. Storing them
+ * in the graphics registers is inferred; no readback of this block is known.
+ */
+static int
+neomagic_overlay_mmio_write(neomagic_t *dev, uint32_t offset, uint8_t val)
+{
+    uint8_t *gr = dev->gr;
+
+    if (offset >= 0x2014 && offset <= 0x2016)
+        gr[0xb3 - (offset - 0x2014)] = val;
+    else if (offset >= 0x2018 && offset <= 0x201a)
+        gr[0xb6 - (offset - 0x2018)] = val;
+    else if (offset >= 0x201c && offset <= 0x201f) {
+        unsigned shift   = (offset - 0x201c) * 8;
+        uint32_t address = (((uint32_t) gr[0xb7] << 16) | (gr[0xb8] << 8) | gr[0xb9]) << 1;
+
+        address  = (address & ~(0xffu << shift)) | ((uint32_t) val << shift);
+        gr[0xb7] = address >> 17;
+        gr[0xb8] = address >> 9;
+        gr[0xb9] = address >> 1;
+    } else if (offset == 0x2020 || offset == 0x2021) {
+        unsigned shift = (offset - 0x2020) * 8;
+        uint32_t pitch = ((gr[0xba] << 8) | gr[0xbb]) << 1;
+
+        pitch    = (pitch & ~(0xffu << shift)) | ((uint32_t) val << shift);
+        gr[0xba] = pitch >> 9;
+        gr[0xbb] = pitch >> 1;
+    } else if (offset == 0x2028 || offset == 0x2029)
+        gr[0x2029 - offset + 0xc0] = val; /* horizontal step: GRc1, GRc0 */
+    else if (offset == 0x202a || offset == 0x202b)
+        gr[0x202b - offset + 0xc2] = val; /* vertical step: GRc3, GRc2 */
+    else
+        return 0;
+
+    neomagic_overlay_update(dev);
+    return 1;
+}
+
 static int
 neomagic_overlay_key_match(const neomagic_t *dev, int x)
 {
@@ -2693,6 +2735,8 @@ neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
         neomagic_cursor_update(dev);
     } else if (offset >= NM_BLT_DATA) {
         neomagic_transfer_write(dev, offset, val, 1);
+    } else if (dev->model == NEOMAGIC_NM2200 && neomagic_overlay_mmio_write(dev, offset, val)) {
+        /* Overlay position, source and scale. */
     } else if (dev->model == NEOMAGIC_NM2200 && offset >= NM_BLT_KEY && offset < NM_BLT_KEY + 4) {
         unsigned shift = (offset - NM_BLT_KEY) * 8;
         dev->blt_key32 = (dev->blt_key32 & ~(0xffu << shift)) | ((uint32_t) val << shift);

@@ -204,6 +204,45 @@ test_nm2200(void)
     CHECK(!neomagic_overlay_stretch(&dev.svga, &pw, &ph, &sw, &sh));
 }
 
+static void
+mmio_le(uint32_t offset, uint32_t value, int bytes)
+{
+    for (int i = 0; i < bytes; i++)
+        neomagic_overlay_mmio_write(&dev, offset + i, value >> (i * 8)); /* padding bytes are refused */
+}
+
+/* Values logged from the 380Z's Windows 98 driver playing a 320x240 video. */
+static void
+test_nm2200_overlay_mmio(void)
+{
+    static monitor_t monitor;
+
+    setup(1024, 1);
+    dev.model        = NEOMAGIC_NM2200;
+    dev.svga.monitor = &monitor;
+    dev.gr[0xb0]     = 0x01;
+    mmio_le(0x2014, 0x0010306f, 4);
+    mmio_le(0x2018, 0x00104332, 4);
+    mmio_le(0x201c, 0x0010b000, 4);
+    mmio_le(0x2020, 0x0280, 2);
+    mmio_le(0x2028, 0x1000, 2);
+    CHECK(!dev.svga.overlay.ena); /* no vertical step yet */
+    mmio_le(0x202a, 0x0fde, 2);
+    CHECK(dev.svga.overlay.ena);
+    CHECK(dev.svga.overlay.x == 48 && dev.svga.overlay.cur_xsize == 320);
+    CHECK(dev.svga.overlay.y == 67 && dev.svga.overlay.cur_ysize == 240);
+    CHECK(dev.svga.overlay.addr == 0x10b000 && dev.svga.overlay.pitch == 640);
+    CHECK(dev.gr[0xc0] == 0x10 && dev.gr[0xc1] == 0x00);
+    CHECK(dev.gr[0xc2] == 0x0f && dev.gr[0xc3] == 0xde);
+    mmio_le(0x201c, 0x000e5800, 4);
+    CHECK(dev.svga.overlay.addr == 0x0e5800);
+
+    /* Offsets the driver was not seen to use for this stay unhandled. */
+    CHECK(!neomagic_overlay_mmio_write(&dev, 0x2017, 0));
+    CHECK(!neomagic_overlay_mmio_write(&dev, 0x2024, 0x15));
+    CHECK(!neomagic_overlay_mmio_write(&dev, 0x2044, 0xd7));
+}
+
 int
 main(void)
 {
@@ -212,5 +251,6 @@ main(void)
     test_scanout();
     test_panel_retrace();
     test_nm2200();
+    test_nm2200_overlay_mmio();
     return 0;
 }
