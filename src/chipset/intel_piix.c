@@ -1238,7 +1238,7 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 fregs[0x4e] = mx ? (val & 0xfc) : val;
                 if ((dev->type >= 4) && !mx)
                     kbc_alias_update_io_mapping(dev);
-                if (mx) {
+                if (mx || (dev->type == 4)) {
                     /* What the flash is selected for changed. */
                     flash_bios_decode_changed();
                     flushmmucache_nopc();
@@ -1251,6 +1251,10 @@ piix_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                     fregs[0x4f] = val & 0x07;
                 else if (dev->type == 3)
                     fregs[0x4f] = val & 0x01;
+                if (dev->type == 4) {
+                    flash_bios_decode_changed();
+                    flushmmucache_nopc();
+                }
                 break;
             case 0x60:
             case 0x61:
@@ -2049,6 +2053,11 @@ piix_reset_hard(piix_t *dev)
     fregs[0x0e] = ((dev->type > 1) || (dev->rev != 2)) ? 0x80 : 0x00;
     fregs[0x4c] = 0x4d;
     fregs[0x4e] = 0x03;
+    if (dev->type == 4) {
+        /* XBCS is back at its default: the lower BIOS is not forwarded. */
+        flash_bios_decode_changed();
+        flushmmucache_nopc();
+    }
     fregs[0x60] = fregs[0x61] = fregs[0x62] = fregs[0x63] = 0x80;
     fregs[0x64]                                           = (dev->type > 3) ? 0x10 : 0x00;
     fregs[0x69]                                           = 0x02;
@@ -2384,6 +2393,29 @@ piix4_bios_write_gate(uint32_t addr, void *priv)
     return 0;
 }
 
+/* BIOSCS# for a read: the PIIX4 forwards the top 64K of the BIOS space to the
+   flash always, the lower 64K (0E0000h-0EFFFFh and its alias FFFE0000h-
+   FFFEFFFFh) only with XBCS bit 6, the extended 384K with bit 7 and the
+   1-Meg extended 512K with bit 9 (82371AB 4.1.9, 8.1.3). A disabled range
+   is not forwarded and reads FFh. The 380XD BIOS clears bit 6 at the end
+   of POST and leaves E8000h-EFFFFh unshadowed, so that range reads FFh
+   there [E: register read after POST; FFh on the laptop not measured]. */
+static int
+piix4_bios_read_gate(uint32_t addr, void *priv)
+{
+    const piix_t  *dev  = (const piix_t *) priv;
+    const uint16_t xbcs = dev->regs[0][0x4e] | (dev->regs[0][0x4f] << 8);
+
+    if (((addr >= 0x000e0000) && (addr <= 0x000effff)) || ((addr >= 0xfffe0000) && (addr <= 0xfffeffff)))
+        return !!(xbcs & 0x0040);
+    if ((addr >= 0xfff80000) && (addr <= 0xfffdffff))
+        return !!(xbcs & 0x0080);
+    if ((addr >= 0xfff00000) && (addr <= 0xfff7ffff))
+        return !!(xbcs & 0x0200);
+
+    return 1;
+}
+
 static void
 piix_close(void *priv)
 {
@@ -2458,6 +2490,8 @@ piix_init(const device_t *info)
     if (dev->type == 4) {
         flash_bios_write_gate      = piix4_bios_write_gate;
         flash_bios_write_gate_priv = dev;
+        flash_bios_read_gate       = piix4_bios_read_gate;
+        flash_bios_read_gate_priv  = dev;
     }
 
     if (dev->type == PIIX_TYPE_MPIIX) {
