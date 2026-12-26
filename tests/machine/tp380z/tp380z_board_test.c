@@ -641,6 +641,16 @@ test_ec(void)
     ec_write(0x50, 0x06);
     ec_complete();
     CHECK(power_offs == 0 && ec_read(0x51) == 0x90, "command 05h needs send byte");
+
+    /* IGHT05WW 98AA: command 04h block read, a word per thermal zone. */
+    ec_write(0x52, 0x02);
+    ec_write(0x53, 0x04);
+    ec_write(0x50, 0x0b);
+    ec_complete();
+    CHECK(ec_read(0x51) == 0x80 && ec_read(0x74) == 16, "thermal block read returns 16 bytes");
+    CHECK(ec_read(0x54) == 0x3a && ec_read(0x55) == 0x0c && ec_read(0x56) == 0 && ec_read(0x63) == 0,
+          "zone 0 reads 313.0 K, zones 1-7 absent");
+    ec_write(0x53, 0x05);
     ec_write(0x50, 0x04);
     ec_complete();
     CHECK(power_offs == 1, "send byte 05h to the EC powers off");

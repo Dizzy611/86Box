@@ -290,6 +290,23 @@ tp380z_ec_transfer(void *priv)
             plat_power_off();
             return;
         }
+        /* [B] Command 04h as a block read (8A9C -> 98AA) returns 16 bytes:
+           for each thermal zone 0-7 a little-endian word in 0.1 K,
+           (T + 273.0) * 10, or 0 for an absent zone. The SMM thermal check
+           reads it; an empty block left the 380XD's readings uninitialised
+           and refused every resume. [I] One zone, at a fixed 40 C: the
+           laptop's zones and temperatures are unmeasured. */
+        if ((regs[0x53] == 0x04) && (protocol == 0x0b)) {
+            const uint16_t temp = (40 + 273) * 10;
+
+            memset(&regs[0x54], 0, 16);
+            regs[0x54] = temp & 0xff;
+            regs[0x55] = temp >> 8;
+            regs[0x74] = 16;
+            regs[0x51] = 0x80;
+            regs[0x50] = 0;
+            return;
+        }
         /* The other internal commands are not modelled; they still fail
            as an absent device. */
         tp380z_log("TP380Z EC: unmodelled internal target command %02X protocol %02X\n",
@@ -304,7 +321,8 @@ tp380z_ec_transfer(void *priv)
            B000:F4EE) returns early on any error status, leaving its byte
            count local uninitialised. E8DC then copies count/2 bytes into an
            8-byte buffer and the overflow overwrites a return address (#GP
-           in SMM, hang). [I] No device is known. Complete with an empty
+           in SMM, hang). That read of the controller's own target is
+           answered above; any other block read completes with an empty
            block so the handler survives. */
         regs[0x74] = 0;
     } else if (protocol < 2 || protocol > 10) {
