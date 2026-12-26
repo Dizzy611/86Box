@@ -615,19 +615,21 @@ tp380z_asic_write(uint16_t port, uint8_t val, void *priv)
    the H8 leaves in RAM 3Ch for it is unread; with none the resume SMI takes
    its default and resumes (ICET31WW SYS event map, DS:2924).
 
-   On the 380XD MMX board Win+F3 also stands for Fn+F3, which blanks the
-   screen until a key is pressed. [E] Event 12h makes ICET18WW blank it and
-   set 3Ah, 4Dh and 16h as the laptop's Fn+F3 did [M]; event 2Fh then brings
-   it back and clears 3Ah, as Shift did there. [I] So the controller posts
-   2Fh for a key while 3Ah bit 0 is set. The other hotkeys are not modelled,
-   so their Win combinations do nothing.
+   On the 380XD MMX board Win+F1 to F12 also stand for Fn+F1 to F12: the
+   controller posts events 10h to 1Bh and the BIOS's mask decides which it
+   sees. [B] IGHT05WW numbers its Fn keys that way (49B0h, 9130h: 0Fh plus the
+   position in the table at 48B8h); [I] the 380XD's controller does the same.
+   [E] Event 12h makes ICET18WW blank the screen and set 3Ah, 4Dh and 16h as
+   the laptop's Fn+F3 did [M]; event 2Fh then brings it back and clears 3Ah,
+   as Shift did there. [I] So the controller posts 2Fh for a key while 3Ah
+   bit 0 is set.
 
    keyboard_fn_handler() runs on the UI thread: it decides there whether Win
    is consumed, and hands the wake to the CPU thread, which also runs while
    the emulator is paused for the sleep. Keys for the running controller are
    left for the next tick on the CPU thread. */
-#define TP380Z_KEY_FN_F3 0x01
-#define TP380Z_KEY_OTHER 0x02
+#define TP380Z_KEY_OTHER 0x0001
+#define TP380Z_KEY_FN_F(n) (1 << (n))
 
 static atomic_int tp380z_asleep;
 static atomic_int tp380z_keys;
@@ -645,8 +647,8 @@ static int
 tp380z_fn_key(int key)
 {
     if (!atomic_load(&tp380z_asleep) && !(runctl_pause_reasons() & RUN_PAUSE_SLEEP)) {
-        if (key == 3)
-            atomic_fetch_or(&tp380z_keys, TP380Z_KEY_FN_F3);
+        if ((key >= 1) && (key <= 12))
+            atomic_fetch_or(&tp380z_keys, TP380Z_KEY_FN_F(key));
         else if (key < 0)
             atomic_fetch_or(&tp380z_keys, TP380Z_KEY_OTHER);
         return 0;
@@ -665,9 +667,10 @@ tp380z_fn_tick(void *priv)
     const int keys = atomic_exchange(&tp380z_keys, 0);
 
     if (dev->ec.xd_mmx) {
-        if (keys & TP380Z_KEY_FN_F3)
-            tp380z_ec_post(&dev->ec, 0x12);
-        else if ((keys & TP380Z_KEY_OTHER) && (dev->ec.regs[0x3a] & 0x01))
+        for (int n = 1; n <= 12; n++)
+            if (keys & TP380Z_KEY_FN_F(n))
+                tp380z_ec_post(&dev->ec, 0x0f + n);
+        if ((keys & TP380Z_KEY_OTHER) && (dev->ec.regs[0x3a] & 0x01))
             tp380z_ec_post(&dev->ec, 0x2f);
     }
     timer_on_auto(&dev->fn_timer, 4000.0);

@@ -592,6 +592,22 @@ test_ec(void)
         acpi_sleeping = 0;
         tp380z_fn_tick(io_priv);
     }
+    /* Win + F4 is Fn+F4: event 13h, held back while the BIOS masks it. */
+    ((tp380z_ec_t *) ec_priv)->xd_mmx = 1;
+    ec_write(0x00, 0x02);
+    ec_write(0x12, 0x00);
+    tp380z_fn_key(4);
+    tp380z_fn_tick(io_priv);
+    ec_send(0x66, 0x84);
+    CHECK(ec_rb(0x62, ec_priv) == 0x00, "masked Fn+F4 posts nothing");
+    ec_write(0x12, 0x08);
+    tp380z_fn_key(4);
+    tp380z_fn_tick(io_priv);
+    ec_send(0x66, 0x84);
+    CHECK(ec_rb(0x62, ec_priv) == 0x13, "Fn+F4 posts event 13h");
+    ec_write(0x00, 0x00);
+    ec_write(0x12, 0x00);
+    ((tp380z_ec_t *) ec_priv)->xd_mmx = 0;
     ec_write(0x3a, 0);
     ec_write(0x52, 0x57);
     ec_write(0x53, 0x48);
