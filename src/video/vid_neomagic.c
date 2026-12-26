@@ -40,6 +40,8 @@
 #include "cpu.h"
 #include "vid_dstn.h"
 
+extern int acpi_external_resume; /* acpi.c: set while a sleep state is left */
+
 enum {
     NEOMAGIC_NM2093 = 0,
     NEOMAGIC_NM2200 = 1,
@@ -3612,9 +3614,12 @@ neomagic_reset(void *priv)
              * power-on value is not known, and the vendor and device IDs are assumed [I].
              * GR85/86/88/89 are the values the 380XD VBIOS table programs (7F/7F/0C/0E) [B];
              * their power-on values are not known either.
+             * The ID survives the reset that ends a suspend to RAM [M].
              */
-            dev->pci_subsys_vendor = 0x10c8;
-            dev->pci_subsys_id     = 0x0004;
+            if (!acpi_external_resume) {
+                dev->pci_subsys_vendor = 0x10c8;
+                dev->pci_subsys_id     = 0x0004;
+            }
             dev->gr[0x85]          = dev->default_cursor_addr & 0xff;
             dev->gr[0x86]          = 0x7f;
             dev->gr[0x88]          = dev->default_cursor_addr >> 8;

@@ -143,6 +143,8 @@
 #include <86box/pcic_exca.h>
 #include <86box/plat_unused.h>
 
+extern int acpi_external_resume; /* acpi.c: set while a sleep state is left */
+
 #define PCI1131_VENDOR   0x104c
 #define PCI1131_DEVICE   0xac15
 #define PCI1131_REVISION 0x00
@@ -1286,9 +1288,14 @@ static void
 pci1131_reset(void *priv)
 {
     pci1131_t *dev = (pci1131_t *) priv;
+    /* On a ThinkPad 380XD the subsystem IDs survive the reset that ends a
+       suspend to RAM, and GPIO2 reports a change [M]. Only the XD variant has
+       pins to report (gpio_pins). */
+    const int  resume = dev->gpio_pins && acpi_external_resume;
 
     for (int s = 0; s < 2; s++) {
         pci1131_fn_t         *f      = &dev->fn[s];
+        const uint32_t        subsys = f->subsys;
         const mem_mapping_t   map    = f->map;
         const uint8_t         bus    = f->bus_index;
         const uint8_t         slot   = f->cb_slot;
@@ -1308,6 +1315,8 @@ pci1131_reset(void *priv)
         f->sec_status = STATUS_RESET;
         f->bridge_ctl = BRIDGE_RESET;
         f->int_line   = 0xff;
+        if (resume)
+            f->subsys = subsys;
     }
     dev->legacy  = 0;
     dev->sys_ctl = dev->is_1250 ? SYS1250_RESET : SYS_RESET;
@@ -1317,6 +1326,8 @@ pci1131_reset(void *priv)
     dev->mmedia  = 0;
     dev->irqmux  = 0;
     memset(dev->gpio, dev->is_1250 ? GPIO1250_RESET : 0, sizeof(dev->gpio));
+    if (resume)
+        dev->gpio[2] |= GPIO1250_DELTA;
     memset(dev->dma, 0, sizeof(dev->dma));
     pci1131_decode(dev);
     exca_reset(&dev->exca);

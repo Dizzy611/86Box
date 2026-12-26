@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int acpi_external_resume;
+
 #include "../../src/video/vid_neomagic.c"
 #include <86box/machine.h>
 #include <86box/pit.h>
@@ -1644,6 +1646,16 @@ test_group9_nm2160(neomagic_t *nm20)
     neomagic_reset(xd);
     neomagic_out(0x3c4, 0x1c, xd);
     CHECK(neomagic_in(0x3c5, xd) == 0x00);
+
+    /* 380XD, measured: the subsystem ID survives the reset that ends a suspend. */
+    xd->pci_subsys_vendor = 0x1014;
+    xd->pci_subsys_id     = 0x00ba;
+    acpi_external_resume  = 1;
+    neomagic_reset(xd);
+    acpi_external_resume = 0;
+    CHECK(pci_read32(xd, 0x2c) == 0x00ba1014u);
+    neomagic_reset(xd);
+    CHECK(pci_read32(xd, 0x2c) == 0x000410c8u);
 
     /* Bus-master registers latch (the driver's enable sequence); no DMA. */
     pci_write32(xd, 0x14, 0x49200000u);

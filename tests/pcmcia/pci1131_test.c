@@ -236,6 +236,8 @@ picint_common(uint16_t num, UNUSED(int level), int set, UNUSED(uint8_t *st))
             irq_up[i] = set;
 }
 
+int acpi_external_resume;
+
 static uint8_t (*cfg_read)(int, int, int, void *);
 static void (*cfg_write)(int, int, int, uint8_t, void *);
 static void *cfg_priv;
@@ -1119,6 +1121,18 @@ test_xd_gpio(void)
     CHECK(cfgl(0, 0x88) == 0x81818180, "XD GPIO at reset (%08X)", cfgl(0, 0x88));
     setcfgl(0, 0x88, 0x01098940);
     CHECK(cfgl(0, 0x88) == 0x01018140, "XD GPIO after the BIOS writes (%08X)", cfgl(0, 0x88));
+
+    /* 380XD, measured across a suspend: 40h kept, GPIO2 DELTA set. */
+    setcfgl(0, 0x80, cfgl(0, 0x80) & ~0x20u); /* unlock 40h, as the BIOS does */
+    setcfgl(0, 0x40, 0x00921014);
+    acpi_external_resume = 1;
+    pcic_pci1250a_xd_device.reset(dev);
+    acpi_external_resume = 0;
+    setcfgl(0, 0x88, 0x01018140);
+    CHECK(cfgl(0, 0x40) == 0x00921014, "XD subsystem ID after resume (%08X)", cfgl(0, 0x40));
+    CHECK(cfgl(0, 0x88) == 0x01098140, "XD GPIO2 DELTA after resume (%08X)", cfgl(0, 0x88));
+    pcic_pci1250a_xd_device.reset(dev);
+    CHECK(cfgl(0, 0x40) == 0, "XD subsystem ID after a plain reset (%08X)", cfgl(0, 0x40));
     pcic_pci1250a_xd_device.close(dev);
 }
 
