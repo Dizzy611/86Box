@@ -472,11 +472,14 @@ pc873xx_reset(pc873xx_t *dev)
         1 = Default, 300 rpm @ 500, 300, 250, 1000 kbps for 3.5"
     */
     lpt_port_remove(dev->lpt);
-    lpt_handler(dev);
+    if (dev->regs[0x00] & 0x01)
+        lpt_handler(dev);
     serial_remove(dev->uart[0]);
     serial_remove(dev->uart[1]);
-    serial_handler(dev, 0);
-    serial_handler(dev, 1);
+    if (dev->regs[0x00] & 0x02)
+        serial_handler(dev, 0);
+    if (dev->regs[0x00] & 0x04)
+        serial_handler(dev, 1);
     fdc_reset(dev->fdc);
     fdc_remove(dev->fdc);
     if ((dev->regs[0x00] & 0x08) && !(dev->regs[0x02] & 0x01))
