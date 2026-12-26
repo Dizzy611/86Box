@@ -188,6 +188,22 @@ test_panel_retrace(void)
     CHECK(neomagic_status(&dev, 0x39) == 0x39);
 }
 
+/* The retrace pulse and the panel-pixel overlay step are the NM2093's (380D
+   measurements). The NM2200 keeps the CRTC status until the 380Z is measured. */
+static void
+test_nm2200(void)
+{
+    int pw, ph, sw, sh;
+
+    setup(640, 3);
+    dev.model             = NEOMAGIC_NM2200;
+    dev.panel_retrace_end = now + 1000; /* as if a retrace pulse were running */
+    CHECK(neomagic_status(&dev, 0x31) == 0x31 && neomagic_status(&dev, 0x39) == 0x39);
+    dev.panel_scaling = 1;
+    dev.svga.vdisp    = 480;
+    CHECK(!neomagic_overlay_stretch(&dev.svga, &pw, &ph, &sw, &sh));
+}
+
 int
 main(void)
 {
@@ -195,5 +211,6 @@ main(void)
     test_turnaround();
     test_scanout();
     test_panel_retrace();
+    test_nm2200();
     return 0;
 }

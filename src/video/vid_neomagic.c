@@ -1320,13 +1320,15 @@ neomagic_ceil_div(int64_t a, int64_t b)
    640-wide destination on the 800x600 panel) while the destination rectangle
    stays in desktop coordinates. The panel copy replicates one desktop pixel
    over the panel pixels that map to it, so sample the overlay at the first
-   panel pixel and line of each desktop pixel. Same conditions as the copy. */
+   panel pixel and line of each desktop pixel. Same conditions as the copy.
+   Seen with the 380D's driver on the NM2093 only; the NM2200 keeps the
+   desktop-pixel step until its driver is checked [I]. */
 static int
 neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
 {
     neomagic_t *dev = svga->priv;
 
-    if (!dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
+    if (dev->model != NEOMAGIC_NM2093 || !dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
         return 0;
     neomagic_panel_size(dev->model, dev->panel_id, pw, ph);
     *sw = svga->hdisp;
