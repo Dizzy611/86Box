@@ -186,8 +186,9 @@ pitf_ctr_load(ctrf_t *ctr, void *priv)
     pitf_t *pit = (pitf_t *)priv;
     int l = ctr->l ? ctr->l : 0x10000;
 
-    ctr->newcount = 0;
-    ctr->disabled = 0;
+    ctr->newcount       = 0;
+    ctr->disabled       = 0;
+    ctr->awaiting_count = 0;
 
     switch (ctr->m) {
         case 0: /*Interrupt on terminal count*/
@@ -332,7 +333,9 @@ pitf_over(ctrf_t *ctr, void *priv)
 {
     pitf_t *pit = (pitf_t *)priv;
     int l = ctr->l ? ctr->l : 0x10000;
-    if (ctr->disabled) {
+    /* A counter kept running over a mode word only counts: its output does
+       not change until the new count arrives. */
+    if (ctr->disabled || ctr->awaiting_count) {
         ctr->count += 0xffff;
         if (ctr->using_timer)
             timer_advance_u64(&ctr->timer, (uint64_t) (0xffff * ctr->pit_const));
@@ -504,7 +507,9 @@ pitf_write(uint16_t addr, uint8_t val, void *priv)
                         pitf_ctr_set_out(ctr, 0, dev);
                     else
                         pitf_ctr_set_out(ctr, 1, dev);
-                    if (!pit_mode_word_keeps_count)
+                    if (pit_mode_word_keeps_count)
+                        ctr->awaiting_count = 1;
+                    else
                         ctr->disabled = 1;
 
                     pit_fast_log("PIT %i: M = %i, RM/WM = %i, Out = %i\n", t, ctr->m, ctr->rm, ctr->out);
@@ -729,6 +734,7 @@ ctr_reset(ctrf_t *ctr)
     ctr->l           = 0xffff;
     ctr->thit        = 1;
     ctr->using_timer = 1;
+    ctr->awaiting_count = 0;
 }
 
 void

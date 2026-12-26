@@ -40,6 +40,7 @@ typedef struct ctrf_t {
     int thit;
     int running;
     int rereadlatch;
+    int awaiting_count; /* See pit_mode_word_keeps_count. */
 
     union {
         int32_t count;
