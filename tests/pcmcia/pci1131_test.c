@@ -1050,6 +1050,10 @@ test_pci1250a(void)
     CHECK(cfgl(0, 0x80) == 0x00449060, "1250A system control (%08X)", cfgl(0, 0x80));
     CHECK(cfgl(0, 0x90) == 0x616600c0, "1250A 90h-93h (%08X)", cfgl(0, 0x90));
     CHECK(cfgl(0, 0x88) == 0x80808080, "1250A GPIO control");
+    /* The BIOS writes 40h 89h 09h 01h; DELTA (bit 3) clears on a write of 1 and DATAIN
+       (bit 0) shows the terminal, which is low on the generic part. */
+    setcfgl(0, 0x88, 0x01098940);
+    CHECK(cfgl(0, 0x88) == 0x00008040, "1250A GPIO write-1-to-clear DELTA (%08X)", cfgl(0, 0x88));
 
     setcfgl(0, 0x40, 0x00921014);
     CHECK(cfgl(0, 0x40) == 0, "1250A subsystem ID read-only at reset");
@@ -1087,10 +1091,10 @@ test_pci1250a(void)
     CHECK(cfg(1, 0x84) == 0x02 && cfg(1, 0x91) == 0x40 && !(cfg(0, 0x91) & 0x40), "1250A ZVENABLE aliases ZVEN1");
     setcfg(0, 0xa4, 0x03);
     setcfg(0, 0xa5, 0x81);
-    CHECK(cfgl(0, 0xa4) == 0x0103, "1250A power state and PME enable (%08X)", cfgl(0, 0xa4));
+    CHECK(cfgl(0, 0xa4) == 0x00800103, "1250A power state, PME enable and bridge support byte (%08X)", cfgl(0, 0xa4));
 
     pcic_pci1250a_device.reset(dev);
-    CHECK(cfgl(0, 0x40) == 0 && cfgl(0, 0xa4) == 0 && cfg(0, 0x84) == 0, "1250A reset");
+    CHECK(cfgl(0, 0x40) == 0 && cfgl(0, 0xa4) == 0x00800000 && cfg(0, 0x84) == 0, "1250A reset");
     setcfg(0, 0x04, 0x03);
     setcfgl(0, 0x44, LEGACY);
     CHECK(reg(0, 0x00) == 0x84 && reg(1, 0x00) == 0x84, "1250A ident back to 84h");

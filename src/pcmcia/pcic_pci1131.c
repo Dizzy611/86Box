@@ -162,7 +162,8 @@
 #define DIAG1250_CSC_PCI  0x20
 #define RETRY1250_RESET   0xc0
 #define GPIO1250_RESET    0x80
-#define GPIO1250_RW       0xda
+#define GPIO1250_RW       0xd2 /* modes 7:6, GPINTEN 4, DATAOUT 1 */
+#define GPIO1250_DELTA    0x08 /* DELTA: set by a pin change, cleared by writing 1 */
 #define MMEDIA_RW         0xc3
 #define CARD_ZVENABLE     0x40
 #define CARD1250_RW       0x86
@@ -1105,7 +1106,11 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
             v = dev->mmedia;
             break;
         case 0x88:
-            v = dev->gpio[0] | (dev->gpio[1] << 8) | (dev->gpio[2] << 16) | ((uint32_t) dev->gpio[3] << 24);
+            /* DATAIN (bit 0) reports the terminal, not the written value.
+               [I] All terminals low: this board's wiring is unmeasured. */
+            v = 0;
+            for (int i = 0; i < 4; i++)
+                v |= (uint32_t) (dev->gpio[i] & ~0x01) << (8 * i);
             break;
         case 0x8c:
             v = dev->irqmux;
@@ -1114,7 +1119,9 @@ pci1131_pci_read(int func, int addr, UNUSED(int len), void *priv)
             v = dev->is_1250 ? PM_CAP : 0;
             break;
         case 0xa4:
-            v = f->pmcsr;
+            /* A6h is the read-only bridge support byte, BPCC_EN set (SCPS043A
+               table 48); a ThinkPad 380XD reads 80h there [M]. */
+            v = f->pmcsr | (dev->is_1250 ? 0x00800000 : 0);
             break;
         default:
             break;
@@ -1256,7 +1263,7 @@ pci1131_pci_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
             break;
         case 0x88:
             if (dev->is_1250)
-                dev->gpio[addr & 3] = (dev->gpio[addr & 3] & ~GPIO1250_RW) | (val & GPIO1250_RW);
+                dev->gpio[addr & 3] = (val & GPIO1250_RW) | (dev->gpio[addr & 3] & GPIO1250_DELTA & ~val);
             break;
         case 0x8c:
             if (dev->is_1250)
