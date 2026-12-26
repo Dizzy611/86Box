@@ -506,6 +506,11 @@ pc873xx_init(const device_t *info)
         dev->fdc = device_add_params(&fdc_at_nsc_device, (void *) (FDC_FLAG_PNP | FDC_FLAG_DENSEL_INVERT));
     else
         dev->fdc = device_add_params(&fdc_at_nsc_device, (void *) FDC_FLAG_PNP);
+    /* [D] On the PC87338 the data rate is whatever was last written to the
+       CCR or the DSR, and reading the first result byte takes INT down. The
+       other parts here are not checked. */
+    if (info->local & PC87338)
+        fdc_set_flags(dev->fdc, FDC_FLAG_DSR_RATE | FDC_FLAG_RESULT_CLEARS_INT);
 
     dev->uart[0] = device_add_inst(&ns16550_device, 1);
     dev->uart[1] = device_add_inst(&ns16550_device, 2);
