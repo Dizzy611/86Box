@@ -90,6 +90,7 @@ tp380z_log(const char *fmt, ...)
 #define EC_OBF           0x01
 #define EC_IBF           0x02
 #define EC_CMD           0x08
+#define EC_SCI_EVT       0x20
 
 enum {
     EC_IDLE,
@@ -114,6 +115,8 @@ typedef struct tp380z_ec_t {
     uint8_t    eeprom[256];
     int        dirty;
     int        xd_mmx; /* Use the values read from the 380XD MMX unit. */
+    uint8_t    events[16];
+    uint8_t    event_count;
     char       path[1024];
 } tp380z_ec_t;
 
@@ -394,6 +397,37 @@ tp380z_ec_sci(const tp380z_ec_t *ec)
         acpi_gpe_event(ACPI_GPE_GPI);
 }
 
+/* [B] IGHT05WW 8F4E posts an event when EC[00h] bit 1 is set, EC[35h] bit 3
+   is clear and the event's bit is set in the mask at EC[10h-1Fh] (code =
+   byte * 8 + bit). It sets SCI_EVT and pulses SCI, and the query command
+   returns the codes in order, then 00h. [I] The 380XD's controller, whose
+   firmware is unread, does the same; the mask its BIOS writes fits. */
+static void
+tp380z_ec_post(tp380z_ec_t *ec, uint8_t code)
+{
+    if (!(ec->regs[0x00] & 0x02) || (ec->regs[0x35] & 0x08)
+        || !(ec->regs[0x10 + (code >> 3)] & (1 << (code & 7)))
+        || (ec->event_count >= sizeof(ec->events)))
+        return;
+    tp380z_log("TP380Z EC: event %02X\n", code);
+    ec->events[ec->event_count++] = code;
+    ec->status |= EC_SCI_EVT;
+    tp380z_ec_sci(ec);
+}
+
+static void
+tp380z_ec_query(tp380z_ec_t *ec)
+{
+    ec->output = 0x00;
+    if (ec->event_count) {
+        ec->output = ec->events[0];
+        memmove(&ec->events[0], &ec->events[1], --ec->event_count);
+    }
+    if (!ec->event_count)
+        ec->status &= ~EC_SCI_EVT;
+    ec->status |= EC_OBF;
+}
+
 /* The host interface interrupt at 8760 pulses SCI after consuming a byte
    whose handler leaves carry clear. Unmodelled commands do not pulse. */
 static void
@@ -411,6 +445,15 @@ tp380z_ec_consume(void *priv)
                 break;
             case 0x81:
                 ec->state = EC_WRITE_ADDR;
+                break;
+            case 0x84:
+                /* [B] IGHT05WW's query command. */
+                if (ec->xd_mmx)
+                    tp380z_ec_query(ec);
+                else {
+                    pulse = 0;
+                    tp380z_log("TP380Z EC: query not modelled\n");
+                }
                 break;
             case 0xd2:
                 /* IGHT05WW 89AC. */
@@ -570,13 +613,24 @@ tp380z_asic_write(uint16_t port, uint8_t val, void *priv)
    key on standby power and wakes the system on GPI1#, the EC's SCI output
    (tp380z_ec_sci()), so the BIOS finds GPI_STS. Which event code, if any,
    the H8 leaves in RAM 3Ch for it is unread; with none the resume SMI takes
-   its default and resumes (ICET31WW SYS event map, DS:2924). The H8's
-   Fn+F1-F12 hotkeys are not modelled, so Win + F1-F12 do nothing.
+   its default and resumes (ICET31WW SYS event map, DS:2924).
+
+   On the 380XD MMX board Win+F3 also stands for Fn+F3, which blanks the
+   screen until a key is pressed. [E] Event 12h makes ICET18WW blank it and
+   set 3Ah, 4Dh and 16h as the laptop's Fn+F3 did [M]; event 2Fh then brings
+   it back and clears 3Ah, as Shift did there. [I] So the controller posts
+   2Fh for a key while 3Ah bit 0 is set. The other hotkeys are not modelled,
+   so their Win combinations do nothing.
 
    keyboard_fn_handler() runs on the UI thread: it decides there whether Win
    is consumed, and hands the wake to the CPU thread, which also runs while
-   the emulator is paused for the sleep. */
+   the emulator is paused for the sleep. Keys for the running controller are
+   left for the next tick on the CPU thread. */
+#define TP380Z_KEY_FN_F3 0x01
+#define TP380Z_KEY_OTHER 0x02
+
 static atomic_int tp380z_asleep;
+static atomic_int tp380z_keys;
 
 static void
 tp380z_fn_wake(UNUSED(void *priv))
@@ -590,8 +644,13 @@ tp380z_fn_wake(UNUSED(void *priv))
 static int
 tp380z_fn_key(int key)
 {
-    if (!atomic_load(&tp380z_asleep) && !(runctl_pause_reasons() & RUN_PAUSE_SLEEP))
+    if (!atomic_load(&tp380z_asleep) && !(runctl_pause_reasons() & RUN_PAUSE_SLEEP)) {
+        if (key == 3)
+            atomic_fetch_or(&tp380z_keys, TP380Z_KEY_FN_F3);
+        else if (key < 0)
+            atomic_fetch_or(&tp380z_keys, TP380Z_KEY_OTHER);
         return 0;
+    }
     if (!key)
         runctl_call(tp380z_fn_wake, NULL);
     return 1;
@@ -603,6 +662,14 @@ tp380z_fn_tick(void *priv)
     tp380z_asic_t *dev = (tp380z_asic_t *) priv;
 
     atomic_store(&tp380z_asleep, !!acpi_sleeping);
+    const int keys = atomic_exchange(&tp380z_keys, 0);
+
+    if (dev->ec.xd_mmx) {
+        if (keys & TP380Z_KEY_FN_F3)
+            tp380z_ec_post(&dev->ec, 0x12);
+        else if ((keys & TP380Z_KEY_OTHER) && (dev->ec.regs[0x3a] & 0x01))
+            tp380z_ec_post(&dev->ec, 0x2f);
+    }
     timer_on_auto(&dev->fn_timer, 4000.0);
 }
 
@@ -634,7 +701,8 @@ tp380z_asic_reset(void *priv)
     timer_disable(&dev->ec.mailbox_timer);
     dev->ec.status  = 0;
     dev->ec.state   = EC_IDLE;
-    dev->ec.inhibit = 0;
+    dev->ec.inhibit     = 0;
+    dev->ec.event_count = 0;
     memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
        BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
