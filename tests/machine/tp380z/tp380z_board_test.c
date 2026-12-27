@@ -713,6 +713,18 @@ test_tp380xd_mmx(void)
     check_bank(2, "380XD MMX: E065 selector 1 maps bank 40000h");
     CHECK(ec_ports, "380XD MMX: EC at 62h/66h");
 
+    /* The battery window as the 380XD read it on AC with no main pack [M]. */
+    {
+        static const uint8_t no_pack[16] = { 0x00, 0xc7, 0x00, 0xff, 0x7f, 0xff, 0xff, 0x00,
+                                             0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+        for (int i = 0; i < 16; i++) {
+            io_wb(0x15ec, (uint8_t) i, io_priv);
+            CHECK(io_rb(0x15ec, io_priv) == i, "380XD MMX: battery window index, never busy");
+            io_wb(0x15ed, 0x5a, io_priv);
+            CHECK(io_rb(0x15ed, io_priv) == no_pack[i], "380XD MMX: AC and no battery pack");
+        }
+    }
+
     tp380z_asic_device.close(io_priv);
     intel_flash_bxt_paged_device.close(last_flash_priv);
     CHECK(!ec_ports && io_rb == NULL, "380XD MMX: board devices released");
@@ -859,6 +871,11 @@ main(void)
     CHECK(io_rb(0x15ed, io_priv) == 0xa5, "ACI preserves unrelated bits");
     io_wb(0x15ed, io_rb(0x15ed, io_priv) & 0xfe, io_priv);
     CHECK(io_rb(0x15ed, io_priv) == 0xa4, "ACI pulse preserves unrelated bits");
+
+    /* The window's battery bytes are measured on the MMX unit only. */
+    io_wb(0x15ec, 0x01, io_priv);
+    CHECK(io_rb(0x15ed, io_priv) == 0xff, "380XD PII: battery window unmodelled");
+    io_wb(0x15ec, 0x7f, io_priv);
 
     /* Switch selector via index 00h preserving upper bits 7:2 (e.g. VDPW/CBPW). */
     const uint8_t upper = 0x30u;

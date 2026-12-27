@@ -560,6 +560,14 @@ tp380z_asic_set_page(tp380z_asic_t *dev)
     intel_flash_bios_set_page(dev->flash, page << 17);
 }
 
+/* [M] The battery window of the 380XD MMX unit at the DOS prompt on AC with no
+   main pack, indexes 00h-07h: what the APM BIOS reads for the main battery.
+   00h is a status (00h: good); 01h bit 7 is valid, bit 6 the AC adapter and
+   bit 5 a fitted battery, here clear. With these the BIOS reports AC and no
+   system battery, as on the laptop. Indexes 08h-0Fh, the second battery's
+   block, read FFh like the rest of the window. A fitted pack is not modelled. */
+static const uint8_t tp380xd_mmx_battery[8] = { 0x00, 0xc7, 0x00, 0xff, 0x7f, 0xff, 0xff, 0x00 };
+
 static uint8_t
 tp380z_asic_read(uint16_t port, void *priv)
 {
@@ -578,6 +586,9 @@ tp380z_asic_read(uint16_t port, void *priv)
             if (dev->i2cb_index == TP380Z_I2CB_ACI) {
                 ret = dev->aci;
                 tp380z_log("TP380Z I2CB: ACI -> %02X\n", ret);
+            } else if (dev->ec.xd_mmx && (dev->i2cb_index < sizeof(tp380xd_mmx_battery))) {
+                ret = tp380xd_mmx_battery[dev->i2cb_index];
+                tp380z_log("TP380Z I2CB: battery %02X -> %02X\n", dev->i2cb_index, ret);
             } else {
                 tp380z_log("TP380Z I2CB: unmodelled read idx %02X -> FF\n", dev->i2cb_index);
             }
