@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int acpi_external_resume;
+
 #include "../../src/video/vid_neomagic.c"
 #include <86box/machine.h>
 #include <86box/pit.h>

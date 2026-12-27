@@ -39,6 +39,8 @@
 #include "cpu.h"
 #include "vid_dstn.h"
 
+extern int acpi_external_resume; /* acpi.c: set while a sleep state is left */
+
 enum {
     NEOMAGIC_NM2093 = 0,
     NEOMAGIC_NM2200 = 1
@@ -3587,8 +3589,13 @@ neomagic_reset(void *priv)
                 svga->crtc[0x1b] = 0x02;
             break;
         case NEOMAGIC_NM2200:
-            dev->pci_subsys_vendor = 0x10c8;
-            dev->pci_subsys_id     = 0x0005;
+            /* The subsystem ID and BAR2 survive the reset that ends a suspend
+               to RAM, as measured on a ThinkPad 380Z. */
+            if (!acpi_external_resume) {
+                dev->pci_subsys_vendor = 0x10c8;
+                dev->pci_subsys_id     = 0x0005;
+                dev->mmio2_bar         = 0;
+            }
             dev->gr[0x85]          = dev->default_cursor_addr & 0xff;
             dev->gr[0x86]          = 0x9f;
             dev->gr[0x88]          = dev->default_cursor_addr >> 8;
@@ -3601,7 +3608,6 @@ neomagic_reset(void *priv)
     dev->int_line    = 0;
     dev->fb_bar      = 0;
     dev->mmio_bar    = 0;
-    dev->mmio2_bar   = 0;
     dev->rom_bar     = 0;
 
     /* Windows and X.Org reserve the last 2 KiB on NM2093; NM2200 uses 0x0e9f (0x27f800). */

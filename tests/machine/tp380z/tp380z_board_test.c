@@ -484,7 +484,7 @@ test_ec(void)
         return;
     CHECK(ec_rb(0x66, ec_priv) == 0, "idle EC");
     /* DSDT _LID and the video BIOS read HPLD, EC 36h bit 2: 1 is open. */
-    CHECK(ec_read(0x36) == 0x04, "lid reports open at reset");
+    CHECK(ec_read(0x36) == 0x34, "lid open and AC present at reset");
     tp380z_ec_t *ec = ec_priv;
     ec_send(0x66, 0xd2);
     CHECK(ec->inhibit, "D2 inhibits EC pulse");

@@ -143,6 +143,8 @@
 #include <86box/pcic_exca.h>
 #include <86box/plat_unused.h>
 
+extern int acpi_external_resume; /* acpi.c: set while a sleep state is left */
+
 #define PCI1131_VENDOR   0x104c
 #define PCI1131_DEVICE   0xac15
 #define PCI1131_REVISION 0x00
@@ -1288,6 +1290,9 @@ pci1131_reset(void *priv)
 
     for (int s = 0; s < 2; s++) {
         pci1131_fn_t         *f      = &dev->fn[s];
+        /* The 1250A keeps its subsystem ID across a suspend to RAM, as
+           measured on a ThinkPad 380Z. */
+        const uint32_t        subsys = (dev->is_1250 && acpi_external_resume) ? f->subsys : 0;
         const mem_mapping_t   map    = f->map;
         const uint8_t         bus    = f->bus_index;
         const uint8_t         slot   = f->cb_slot;
@@ -1307,6 +1312,7 @@ pci1131_reset(void *priv)
         f->sec_status = STATUS_RESET;
         f->bridge_ctl = BRIDGE_RESET;
         f->int_line   = 0xff;
+        f->subsys     = subsys;
     }
     dev->legacy  = 0;
     dev->sys_ctl = dev->is_1250 ? SYS1250_RESET : SYS_RESET;

@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int acpi_external_resume;
+
 #include "../../src/video/vid_neomagic.c"
 #include <86box/machine.h>
 #include <86box/pit.h>
@@ -1315,6 +1317,20 @@ pci_write32(neomagic_t *dev, int addr, uint32_t val)
 static void
 test_group7_pci_and_isolation(neomagic_t *nm22)
 {
+    /* 380Z, measured: subsystem ID and BAR2 survive the reset that ends a suspend. */
+    neomagic_reset(nm22);
+    nm22->pci_subsys_vendor = 0x1014;
+    nm22->pci_subsys_id     = 0x00dd;
+    pci_write32(nm22, 0x18, 0x49400000u);
+    acpi_external_resume = 1;
+    neomagic_reset(nm22);
+    acpi_external_resume = 0;
+    CHECK(pci_read32(nm22, 0x2c) == 0x00dd1014u);
+    CHECK(pci_read32(nm22, 0x18) == 0x49400000u);
+    neomagic_reset(nm22);
+    CHECK(pci_read32(nm22, 0x2c) == 0x000510c8u);
+    CHECK(pci_read32(nm22, 0x18) == 0x00000000u);
+
     neomagic_reset(nm22);
     CHECK(pci_read32(nm22, 0x00) == 0x000510c8u);
     CHECK(neomagic_pci_read(0, 0x08, 1, nm22) == 0x20);

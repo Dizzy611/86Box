@@ -236,6 +236,8 @@ picint_common(uint16_t num, UNUSED(int level), int set, UNUSED(uint8_t *st))
             irq_up[i] = set;
 }
 
+int acpi_external_resume;
+
 static uint8_t (*cfg_read)(int, int, int, void *);
 static void (*cfg_write)(int, int, int, uint8_t, void *);
 static void *cfg_priv;
@@ -1093,6 +1095,10 @@ test_pci1250a(void)
     setcfg(0, 0xa5, 0x81);
     CHECK(cfgl(0, 0xa4) == 0x00800103, "1250A power state, PME enable and bridge support byte (%08X)", cfgl(0, 0xa4));
 
+    acpi_external_resume = 1;
+    pcic_pci1250a_device.reset(dev);
+    acpi_external_resume = 0;
+    CHECK(cfgl(0, 0x40) == 0x00921014 && cfgl(1, 0x40) == 0, "1250A subsystem ID after resume (%08X)", cfgl(0, 0x40));
     pcic_pci1250a_device.reset(dev);
     CHECK(cfgl(0, 0x40) == 0 && cfgl(0, 0xa4) == 0x00800000 && cfg(0, 0x84) == 0, "1250A reset");
     setcfg(0, 0x04, 0x03);

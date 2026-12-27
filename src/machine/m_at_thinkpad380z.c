@@ -681,8 +681,10 @@ tp380z_asic_reset(void *priv)
     dev->ec.tail    = 0;
     memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
-       BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
-    dev->ec.regs[0x36] = 0x04;
+       BIOS turns the LCD off when it is clear. A closed lid is not modelled.
+       A 380Z on AC with the lid open reads 34h: bit 4 is the DSDT's HPAC, the
+       AC adapter; bit 5 is unidentified. Running on battery is not modelled. */
+    dev->ec.regs[0x36] = 0x34;
     /* [B] E000:0D59 (POST error 192) clears CMOS 63h bit 3, polls EC[35] bit 2
        up to 64K times, then needs EC[34] bit 4 set and EC[35] bit 4 clear.
        H8 9C76..9CC0 sets FAB0 (EC[34]) bit 4 and FAB1 (EC[35]) bit 2 after a
