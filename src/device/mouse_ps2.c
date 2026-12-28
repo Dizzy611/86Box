@@ -104,11 +104,23 @@ static tp_t tp;
 static int tp_hw        = 0;
 static int tp_connected = 1;
 
+/* The second byte of the E1h reply. 06h is the 380D's [M]. */
+#define TP_FW_ID_DEFAULT 0x06
+static uint8_t tp_fw_id = TP_FW_ID_DEFAULT;
+
 void
 mouse_ps2_trackpoint_wire(int present, int connected)
 {
     tp_hw        = present;
     tp_connected = connected;
+    if (!present)
+        tp_fw_id = TP_FW_ID_DEFAULT;
+}
+
+void
+mouse_ps2_trackpoint_firmware(uint8_t id)
+{
+    tp_fw_id = id;
 }
 
 /* Does this device answer the TrackPoint commands right now? */
@@ -489,7 +501,7 @@ ps2_write(void *priv)
                 mouse_ps2_log("%s: TrackPoint read ID\n", dev->name);
                 kbc_at_dev_queue_add(dev, 0xfa, 0);
                 kbc_at_dev_queue_add(dev, 0x01, 0);
-                kbc_at_dev_queue_add(dev, 0x06, 0); /* [M: 380D] */
+                kbc_at_dev_queue_add(dev, tp_fw_id, 0);
                 break;
 
             case 0xe6: /* set scaling to 1:1 */

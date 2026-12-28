@@ -134,6 +134,13 @@ mouse_ps2_trackpoint_wire(int present, int connected)
     tp_wired   = connected;
 }
 
+static int tp_fw = -1;
+void
+mouse_ps2_trackpoint_firmware(uint8_t id)
+{
+    tp_fw = id;
+}
+
 void
 acpi_gpe_event(int source)
 {
@@ -721,6 +728,7 @@ main(void)
     test_ec_sci();
     test_ec_events();
     CHECK(tp_present == 1 && tp_wired == 1, "soldered TrackPoint is wired to the AUX channel");
+    CHECK(tp_fw == 0x0b, "TrackPoint firmware ID");
 
     /* Provisional reset strap: index 04h reads 08h so POST runs. */
     io_wb(0x15ee, 0x04, io_priv);

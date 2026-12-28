@@ -746,6 +746,9 @@ tp380z_asic_init(UNUSED(const device_t *info))
     /* The stick is soldered to the AUX channel. POST resets it with E2h 7Fh
        and reports 8611 without it. No disconnect control is known here. */
     mouse_ps2_trackpoint_wire(1, 1);
+    /* E1h answers FAh 01h 0Bh [M: 380Z]. IBM's Windows 98 TrackPoint driver
+       leaves the stick dead behind soft transparent mode with an older ID. */
+    mouse_ps2_trackpoint_firmware(0x0b);
     timer_add(&dev->ec.fn_timer, tp380z_fn_poll, &dev->ec, 0);
     timer_add(&dev->ec.smbus_timer, tp380z_ec_transfer, &dev->ec, 0);
     timer_add(&dev->ec.mailbox_timer, tp380z_ec_mailbox, &dev->ec, 0);
