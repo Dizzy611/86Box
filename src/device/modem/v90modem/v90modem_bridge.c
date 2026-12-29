@@ -48,6 +48,7 @@ static di_connect_info_cb_t    g_connect_info_cb;
 static v250_connect_report_t   g_report;
 static v250_ctl_t              g_v250_settings;
 static bool                    g_engine_inited;
+static int                     g_users;
 static bool                    g_call_active;
 static bool                    g_connected;
 static int                     g_ring_cap;
@@ -176,12 +177,10 @@ v90m_gmtime(const time_t *t, struct tm *out)
 }
 
 void
-v90m_init(const v90m_callbacks_t *cbs, int verbose)
+v90m_init(int verbose)
 {
-    if (cbs)
-        g_cbs = *cbs;
-    else
-        memset(&g_cbs, 0, sizeof(g_cbs));
+    if (g_users++)
+        return;
 
     v250_ctl_reset(&g_v250_settings);
     /* Enable V.42 LAPM + V.42bis by default via V.250 defaults. */
@@ -218,9 +217,21 @@ v90m_end_call_locked(void)
     me_on_sip_disconnected();
 }
 
+bool
+v90m_claim(const v90m_callbacks_t *cbs)
+{
+    if (g_call_active && (g_cbs.priv != cbs->priv))
+        return false;
+    g_cbs = *cbs;
+    return true;
+}
+
 void
 v90m_destroy(void)
 {
+    if (--g_users)
+        return;
+
     v90m_dsp_lock();
     if (g_call_active)
         v90m_end_call_locked();
@@ -248,7 +259,7 @@ v90m_set_v8bis(bool enabled)
 }
 
 void
-v90m_start_call(int law, const char *mode)
+v90m_start_call(int law, const char *mode, bool originate)
 {
     if (!g_engine_inited)
         return;
@@ -275,7 +286,12 @@ v90m_start_call(int law, const char *mode)
     else
         me_reset_modulation_offer();
 
-    /* Answering digital modem (ISP/server side). */
+    /* Digital modem (ISP/server side), answering unless a dial comes first. */
+    if (originate)
+        me_dial("guest");
+    /* PCTel's MC'97 driver ignores rate renegotiations on the calls it answers, and
+       the retrain that follows ends up slower than the rate we wanted to improve. */
+    me_set_v34_fall_forward(!originate);
     me_on_sip_connected();
     g_ring_cap    = me_put_space();
     g_call_active = true;

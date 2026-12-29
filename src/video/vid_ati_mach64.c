@@ -469,9 +469,14 @@ mach64_recalctimings(svga_t *svga)
 {
     mach64_t *mach64 = (mach64_t *) svga->priv;
 
-    svga->adv_flags &= ~FLAG_NO_SHIFT3;
+    svga->adv_flags &= ~(FLAG_NO_SHIFT3 | FLAG_NO_SCRBLANK);
 
     if (((mach64->crtc_gen_cntl >> 24) & 3) == 3) {
+        /* The VGA controller's Screen Off has no effect on this mode, which
+           has CRTC_DISPLAY_DIS instead. ATI's Windows 3.1 driver leaves it
+           set. */
+        svga->adv_flags |= FLAG_NO_SCRBLANK;
+
         /* CRTC_INTERLACE_EN (CRTC_GEN_CNTL bit 1): the vertical registers
            count the lines of the whole frame, and each field scans half of
            them -- ATI's 800x600 89 Hz interlaced mode programs V_DISP 257h
@@ -1154,7 +1159,8 @@ pll_write(mach64_t *mach64, uint32_t addr, uint8_t val)
         case 0: /*Clock sel*/
             break;
         case 1: /*PLL_WR_EN (bit 9), PLL_ADDR (15:10)*/
-            mach64->pll_addr = (val >> 2) & 0x3f;
+            /* The Rage II/II+/II+DVD has 16 PLL registers: indexes 10h-1Fh wrap to 00h-0Fh. */
+            mach64->pll_addr = (val >> 2) & ((mach64_rage2_family(mach64) && !mach64->rage2c) ? 0x0f : 0x3f);
             break;
         case 2: /*PLL_DATA: written only with PLL_WR_EN, "read-only" otherwise (RRG-G02700 4-38)*/
             if (!(mach64->clock_cntl & 0x200))
@@ -2183,7 +2189,7 @@ mach64_ext_readb(uint32_t addr, void *priv)
                     /* DSTX/DSTY against the scissors, bits 8-11. */
                     int x  = ((int) (mach64->dst_y_x << 3)) >> 19;
                     int y  = ((int) (mach64->dst_y_x << 17)) >> 17;
-                    const int sc_shift = ((mach64->type >= MACH64_GTB) && !mach64_rage2plus(mach64)) ? 18 : 19;
+                    const int sc_shift = ((mach64->type >= MACH64_GTB) && !mach64_rage2_family(mach64)) ? 18 : 19;
                     int sl = ((int) (mach64->sc_left_right << sc_shift)) >> sc_shift;
                     int sr = ((int) ((mach64->sc_left_right >> 16) << sc_shift)) >> sc_shift;
                     int st = ((int) (mach64->sc_top_bottom << 17)) >> 17;
@@ -3931,6 +3937,7 @@ mach64_disable_handlers(mach64_t *dev)
     dev->reset_state->svga.timer      = dev->svga.timer;
     dev->reset_state->svga.timer_8514 = dev->svga.timer_8514;
     dev->reset_state->svga.timer_xga  = dev->svga.timer_xga;
+    svga_save_attached(&dev->reset_state->svga, &dev->svga);
 }
 
 static void

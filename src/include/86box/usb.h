@@ -32,7 +32,8 @@ typedef struct usb_t {
     int           ohci_enable;
     uint32_t      ohci_mem_base;
     mem_mapping_t ohci_mmio_mapping;
-    uint8_t       card; /* on a PCI USB card, not on the board */
+    uint8_t       card;    /* on a PCI USB card, not on the board */
+    uint8_t       cardbus; /* on a CardBus card: no host mapping, see usb_cardbus_ohci_new() */
 } usb_t;
 
 /* Global variables. */
@@ -47,6 +48,9 @@ extern const device_t *usb_msd_get_device(int msd);
 extern const char     *usb_msd_get_internal_name(int msd);
 extern int             usb_msd_get_from_internal_name(const char *s);
 extern void            usb_msd_hard_reset(void);
+
+#define USB_HUB_MAX        2
+
 /* USB ports, as the status bar shows them: the root ports of every
    controller the chipset has wired up, numbered "1", "2", ... in
    controller order, each followed by the ports of the hub on it,
@@ -140,9 +144,9 @@ extern int  usb_flash_fs_default(uint64_t bytes);
 extern const device_t usb_speaker_device;
 /* The VIA VT83C572 PCI to USB controller on an add-in card. */
 extern const device_t usb_via_vt83c572_device;
-/* USB hubs, listed on the Ports page; usb_hub_type 0 is none. */
+/* USB hubs, listed on the Ports page; type 0 is none. */
 extern const device_t usb_hub_4port_device;
-extern int            usb_hub_type;
+extern int            usb_hub_type[USB_HUB_MAX];
 
 extern int             usb_hub_get_ndev(void);
 extern const device_t *usb_hub_get_device(int hub);
@@ -152,6 +156,7 @@ extern void            usb_hub_reset(void);
 /* PCI USB host controller cards, listed on the Ports page; usb_card_type 0
    is none. */
 extern const device_t usb_opti_82c861_device;
+extern const device_t usb_belkin_f5u022_device; /* a CardBus card (pcmcia.c) */
 extern int            usb_card_type;
 /* The settings dialog's card choice before it is saved, -1 outside it. */
 extern int            usb_card_pending;
@@ -164,14 +169,13 @@ extern int             usb_card_get_from_internal_name(const char *s);
 extern int             usb_card_has_bus(int mch);
 extern void            usb_card_reset(void);
 
-/* Hot plug. Each USB device kind the machine can have (hub, mouse, tablet,
-   keyboard, speaker, mass storage) has one slot, and each game pad has its
-   own slot, since a second real pad would go in a port of its own. The user
+/* Hot plug. Each hub and game pad has its own slot; other USB device kinds
+   have one slot each. The user
    plugs and unplugs a device from the GUI thread with usb_slot_want(); the
    change is made on the emulation thread by usb_hotplug_process(), which
    runs between CPU slices, so no controller or device state is ever
    touched from the GUI. What the user wants is kept in the config. */
-#define USB_SLOTS 8
+#define USB_SLOTS (9 + USB_HUB_MAX)
 
 extern const char     *usb_slot_internal_name(int slot);
 /* The device that holds the slot, NULL when the machine has none. */
@@ -193,6 +197,8 @@ extern int             usb_slot_requested(int slot);
 extern void            usb_slot_port(int slot, char *label);
 extern void            usb_slot_set_port(int slot, const char *label);
 extern int             usb_slot_is_hub(int slot);
+/* Whether another hub has saved this root port. */
+extern int             usb_hub_port_reserved(int slot, const char *label);
 /* GUI thread: move the slot's device to port label, plugging it in if it
    was unplugged, and keep that port for the next start. Moving the hub
    takes the devices on it along, with the same hub port numbers. */
@@ -216,6 +222,19 @@ extern void uhci_set_babble_keep_port(usb_t *dev, int keep);
    root ports of a function turned off move to another controller. */
 extern void uhci_set_present(usb_t *dev, int present);
 extern void ohci_update_mem_mapping(usb_t *dev, uint8_t base1, uint8_t base2, uint8_t base3, int enable);
+/* A CardBus card's OHCI (usb.c): made and freed with the card, while the
+   machine runs, its registers reached only through ohci_mmio_access(): 1 if
+   addr is inside the register window set by ohci_update_mem_mapping() with
+   Memory Access on, else 0, a master abort. len is 1, 2 or 4. */
+extern usb_t *usb_cardbus_ohci_new(void);
+extern void   usb_cardbus_ohci_free(usb_t *dev);
+extern void   usb_cardbus_ohci_reset(usb_t *dev);
+extern int    ohci_mmio_access(usb_t *dev, uint32_t addr, int len, int write, uint32_t *val);
+/* Hard reset with a CardBus USB card set: usb_attach_defer(1) before the USB
+   devices are made, usb_attach_defer(0) once the PC Card slots have opened
+   the cards; the devices and flash drives go into their ports then. */
+extern void usb_attach_defer(int defer);
+extern int  usb_attach_is_deferred(void);
 /* The chipset routes the OHCI interrupt; level is the controller's INT output. */
 extern void ohci_set_irq_handler(usb_t *dev, void (*set_irq)(void *priv, int level), void *priv);
 /* The chipset takes the OHCI's SMI output; level is the SMI pin. */

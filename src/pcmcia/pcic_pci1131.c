@@ -33,12 +33,19 @@
  *   10h              Socket/ExCA base: a 4 KiB memory BAR.  +000h the
  *                    CardBus socket registers, +800h the function's own
  *                    socket's ExCA registers (indexes 00h-3Fh).
+ *   40h-43h          Subsystem vendor and device ID, per function, reset 0.
+ *                    Read/write while 80h bit 5 is 0, else read only: Linux
+ *                    (drivers/pcmcia/ti113x.h) names bit 5 TI113X_SCR_SUBSYSRW,
+ *                    the PCI1211 data sheet (SCPS033A) describes it; the
+ *                    PCI1130 data manual has 40h-43h read only (0) [I: which
+ *                    the PCI1131 follows].  The ThinkPad 380D BIOS writes
+ *                    them after setting bit 5, so they stay 0 there.
  *   44h              Legacy index/data: an I/O address (bits 15:2), Index at
  *                    base and Data at base+1, shared by both functions, ExCA
  *                    indexes 00h-3Fh socket A and 40h-7Fh socket B.  Zero
  *                    (its reset, bit 0 reads 1): not decoded.
- *   80h              System control.  Bit 5 (reset 1) makes ExCA 00h read
- *                    only.  [I] the reset value 00041020h: the data manual's
+ *   80h              System control.  Bit 5 (reset 1) makes ExCA 00h and
+ *                    40h-43h read only.  [I] the reset value 00041020h: the data manual's
  *                    OCR'd default is garbled.
  *   90h-93h          retry status, card control (bits 5/4/3 PCI interrupt
  *                    enable, functional and CSC to PCI interrupt; bit 0 the
@@ -188,7 +195,7 @@ extern int acpi_external_resume; /* acpi.c: set while a sleep state is left */
 
 #define SYS_RESET        0x00041020
 #define SYS_RW           0x052f003f
-#define SYS_IDENT_RO     0x00000020
+#define SYS_IDENT_RO     0x00000020 /* ExCA 00h and 40h-43h read only */
 #define SYS_FIXED        0x00001000 /* bit 12 reads 1 */
 #define DEVCTL_RESET     0x70
 
@@ -241,6 +248,7 @@ typedef struct pci1131_fn_t {
     uint16_t          sec_status;
     uint16_t          bridge_ctl;
     uint32_t          bar;
+    uint32_t          subsys;            /* 40h                          */
     uint8_t           int_line;
     uint8_t           cache_line;
     uint8_t           latency;
@@ -260,7 +268,6 @@ typedef struct pci1131_fn_t {
     int               cb_live;           /* powered and out of CRST#     */
     int               cb_badvcc;         /* BadVccReq                    */
     int               cint;              /* the card's CINT#             */
-    uint32_t          subsys;            /* 1250A: 40h                   */
     uint32_t          pmcsr;             /* 1250A: A4h                   */
 } pci1131_fn_t;
 
@@ -314,10 +321,24 @@ pci1131_log(const char *fmt, ...)
 
 /* --- Socket state --------------------------------------------------------- */
 
-/* One controller per machine, as in pcic_exca.c; the CardBus cards in its
-   sockets, whether the controller exists yet or not. */
-static struct pci1131_t     *pci1131_inst;
-static const cardbus_card_t *cardbus_fitted[EXCA_SOCKETS];
+/* The CardBus cards in the machine's sockets, whether their controller
+   exists yet or not; which controller has a socket is pcic_exca.c's. */
+static const cardbus_card_t *cardbus_fitted[PCMCIA_SOCKETS];
+
+static const exca_chip_t pci1131_chip;
+static const exca_chip_t pci1250a_chip;
+
+/* The PCI1131 or 1250A that has the machine's socket, and its own number for it. */
+static struct pci1131_t *
+pci1131_owner(int socket, int *s)
+{
+    exca_t *exca = exca_socket_owner(socket, s);
+
+    return (exca && ((exca->chip == &pci1131_chip) || (exca->chip == &pci1250a_chip))) ? (struct pci1131_t *) exca->host : NULL;
+}
+
+/* Socket s's letter, as the machine names it. */
+#define SOCK_LETTER(dev, s) ('A' + (((dev)->exca.first < 0) ? 0 : (dev)->exca.first) + (s))
 
 static uint32_t
 pci1131_present(const pci1131_t *dev, int s)
@@ -380,7 +401,7 @@ pci1131_cb_update(pci1131_t *dev, int s)
     }
     f->cb_badvcc = bad;
     if (live != f->cb_live) {
-        pci1131_log("PCI1131: socket %c CardBus card %s\n", 'A' + s, live ? "live" : "off / in reset");
+        pci1131_log("PCI1131: socket %c CardBus card %s\n", SOCK_LETTER(dev, s), live ? "live" : "off / in reset");
         if (!live && f->cb_card && f->cb_card->reset)
             f->cb_card->reset(f->cb_card->priv);
         f->cb_live = live;
@@ -415,16 +436,16 @@ static void
 pci1131_cb_set(pci1131_t *dev, int s)
 {
     pci1131_fn_t         *f    = &dev->fn[s];
-    const cardbus_card_t *card = cardbus_fitted[s];
+    const cardbus_card_t *card = cardbus_fitted[dev->exca.first + s];
 
     if (card && dev->exca.sock[s].card) {
-        pclog("PCI1131: socket %c holds a 16-bit card: CardBus card refused\n", 'A' + s);
-        cardbus_fitted[s] = NULL;
+        pclog("PCI1131: socket %c holds a 16-bit card: CardBus card refused\n", SOCK_LETTER(dev, s));
+        cardbus_fitted[dev->exca.first + s] = NULL;
         card              = NULL;
     }
     if (f->cb_card == card)
         return;
-    pci1131_log("PCI1131: socket %c CardBus card %s\n", 'A' + s, card ? "inserted" : "removed");
+    pci1131_log("PCI1131: socket %c CardBus card %s\n", SOCK_LETTER(dev, s), card ? "inserted" : "removed");
     f->control &= ~(7 << CTL_VCC_SHIFT);
     pci1131_cb_update(dev, s);   /* resets the old card */
     f->cb_card = card;
@@ -437,21 +458,33 @@ pci1131_cb_set(pci1131_t *dev, int s)
 void
 cardbus_insert(int socket, const cardbus_card_t *card)
 {
-    if ((socket < 0) || (socket >= EXCA_SOCKETS))
+    pci1131_t *dev;
+    int        s;
+
+    if ((socket < 0) || (socket >= PCMCIA_SOCKETS))
         return;
     cardbus_fitted[socket] = card;
-    if (pci1131_inst)
-        pci1131_cb_set(pci1131_inst, socket);
+    if ((dev = pci1131_owner(socket, &s)))
+        pci1131_cb_set(dev, s);
+}
+
+int
+pcmcia_socket_is_cardbus(int socket)
+{
+    int s;
+
+    return pci1131_owner(socket, &s) != NULL;
 }
 
 void
 cardbus_card_irq(int socket, int level)
 {
-    pci1131_t *dev = pci1131_inst;
+    int        s;
+    pci1131_t *dev = pci1131_owner(socket, &s);
 
-    if (!dev || (socket < 0) || (socket >= EXCA_SOCKETS))
+    if (!dev)
         return;
-    dev->fn[socket].cint = !!level;
+    dev->fn[s].cint = !!level;
     exca_irq_refresh(&dev->exca);
 }
 
@@ -563,9 +596,18 @@ pci1131_reg_write(exca_t *exca, int s, int r, uint8_t val)
         /* The same switch Socket Control's Vcc field works. */
         pci1131_fn_t *f = &dev->fn[s];
 
+        /* Bits 4-3 are the Vcc request: 10 = 5 V, 11 = 3.3 V, 00 and 01 off
+           [D30].  Windows 95 sets 3.3 V for a CardBus card through here as
+           well as through Socket Control, and a 3.3 V-only card must not be
+           given 5 V by it. */
+        const int req = (val >> 3) & 3;
+
         f->control &= ~(7 << CTL_VCC_SHIFT);
-        if (val & EXCA_POWER_VCC)
+        if (req == 2)
             f->control |= CTL_VCC_5V << CTL_VCC_SHIFT;
+        else if (req == 3)
+            f->control |= CTL_VCC_3V << CTL_VCC_SHIFT;
+        pci1131_cb_update(dev, s);
     }
     return val;
 }
@@ -641,7 +683,7 @@ pci1131_sock_write(pci1131_t *dev, int s, uint32_t off, uint32_t val, uint32_t m
     const uint32_t cur = pci1131_sock_read(dev, s, off);
     const uint32_t mrg = (cur & ~m) | (val & m);
 
-    pci1131_log("PCI1131: socket %c register %02X write %08X (bytes %08X)\n", 'A' + s, off, val, m);
+    pci1131_log("PCI1131: socket %c register %02X write %08X (bytes %08X)\n", SOCK_LETTER(dev, s), off, val, m);
 
     switch (off) {
         case SOCK_EVENT:
@@ -661,11 +703,12 @@ pci1131_sock_write(pci1131_t *dev, int s, uint32_t off, uint32_t val, uint32_t m
                 const int vcc = (f->control >> CTL_VCC_SHIFT) & 7;
                 const int on  = (vcc == CTL_VCC_5V) || (vcc == CTL_VCC_3V);
 
-                pci1131_log("PCI1131: socket %c Vcc %d, Vpp %d\n", 'A' + s, vcc, f->control & 7);
+                pci1131_log("PCI1131: socket %c Vcc %d, Vpp %d\n", SOCK_LETTER(dev, s), vcc, f->control & 7);
                 f->event |= EV_PWRCYCLE;
                 dev->in_ctl = 1;
+                /* The same request in ExCA 02h: bits 4-3 = 10 for 5 V, 11 for 3.3 V. */
                 exca_reg_write(&dev->exca, s, EXCA_POWER,
-                               (dev->exca.reg[s][EXCA_POWER] & ~EXCA_POWER_VCC) | (on ? EXCA_POWER_VCC : 0));
+                               (dev->exca.reg[s][EXCA_POWER] & ~0x18) | (on ? ((vcc == CTL_VCC_3V) ? 0x18 : 0x10) : 0));
                 dev->in_ctl = 0;
                 pci1131_cb_update(dev, s);
             }
@@ -958,7 +1001,7 @@ pci1131_windows(pci1131_t *dev, int s)
 
         if (pci1131_io_window(f, n, &lo, &hi)) {
             if (lo & 0xffff0000)
-                pci1131_log("PCI1131: socket %c I/O window %d at %08X: above 64 KiB, no port reaches it\n", 'A' + s, n, lo);
+                pci1131_log("PCI1131: socket %c I/O window %d at %08X: above 64 KiB, no port reaches it\n", SOCK_LETTER(dev, s), n, lo);
             else {
                 base = lo;
                 size = hi - lo + 1;
@@ -971,7 +1014,7 @@ pci1131_windows(pci1131_t *dev, int s)
             w->size = size;
             if (size) {
                 pci1131_io_handlers(w, 1);
-                pci1131_log("PCI1131: socket %c I/O window %d %04X-%04X\n", 'A' + s, n, base, base + size - 1);
+                pci1131_log("PCI1131: socket %c I/O window %d %04X-%04X\n", SOCK_LETTER(dev, s), n, base, base + size - 1);
             }
         }
 
@@ -986,7 +1029,7 @@ pci1131_windows(pci1131_t *dev, int s)
             m->size = size;
             if (size) {
                 mem_mapping_set_addr(&m->map, base, size);
-                pci1131_log("PCI1131: socket %c memory window %d %08X-%08X\n", 'A' + s, n, base, base + size - 1);
+                pci1131_log("PCI1131: socket %c memory window %d %08X-%08X\n", SOCK_LETTER(dev, s), n, base, base + size - 1);
             } else
                 mem_mapping_disable(&m->map);
         }
@@ -1223,7 +1266,7 @@ pci1131_pci_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
             }
             break;
         case 0x40:
-            if (dev->is_1250 && !(dev->sys_ctl & SYS_IDENT_RO))
+            if (!(dev->sys_ctl & SYS_IDENT_RO))
                 f->subsys = MERGE(f->subsys, 0xffffffff);
             break;
         case 0x44:
@@ -1356,12 +1399,12 @@ pci1131_init(const device_t *info)
     for (int s = 0; s < 2; s++) {
         /* Each function's CardBus bus holds one device, number 0. */
         dev->fn[s].bus_index = pci_register_bus();
-        dev->fn[s].cb_card   = cardbus_fitted[s];   /* seated at power-on */
         pci_register_bus_slot(dev->fn[s].bus_index, 0, PCI_CARD_CARDBUS, 0, 0, 0, 0);
     }
     exca_init(&dev->exca, dev->is_1250 ? &pci1250a_chip : &pci1131_chip, dev);
+    for (int s = 0; s < 2; s++)   /* seated at power-on */
+        dev->fn[s].cb_card = (dev->exca.first < 0) ? NULL : cardbus_fitted[dev->exca.first + s];
     pci1131_reset(dev);
-    pci1131_inst = dev;
     pci_add_card(PCI_ADD_NORMAL, pci1131_pci_read, pci1131_pci_write, dev, &dev->pci_slot);
     for (int s = 0; s < 2; s++)
         pci_add_card(PCI_ADD_CARDBUS, pci1131_cb_read, pci1131_cb_write, &dev->fn[s], &dev->fn[s].cb_slot);
@@ -1391,8 +1434,6 @@ pci1131_close(void *priv)
         f->cb_card = NULL;
         f->cb_live = 0;
     }
-    if (pci1131_inst == dev)
-        pci1131_inst = NULL;
     exca_close(&dev->exca);
     free(dev);
 }

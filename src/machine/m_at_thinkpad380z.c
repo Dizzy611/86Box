@@ -871,7 +871,7 @@ machine_at_tp380z_init(const machine_t *model)
         device_add(machine_get_vid_device(machine));
     if (sound_card_current[0] == SOUND_INTERNAL)
         device_add(machine_get_snd_device(machine));
-    if (pcmcia_enabled && pcmcia_controller_is_internal(pcmcia_controller_type))
+    if (pcmcia_controller_type == PCMCIA_CONTROLLER_INTERNAL)
         device_add(machine_get_pcmcia_device(machine));
 
     machine_at_add_kbc(model);

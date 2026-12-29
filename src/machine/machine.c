@@ -222,10 +222,9 @@ pit_irq0_timer(int new_out, int old_out, UNUSED(void *priv))
     if (new_out && !old_out)
         picint(1);
 
-    /* The 8259's edge latch keeps a tick that came in while IRQ0 was masked.
-       Only done on 386+ because the 286 Award BIOS refresh test (CS8220) breaks on a stale tick,
-       and not for a core that drops a request when its input goes inactive (PIIX family). */
-    if (!new_out && (!(pic.imr & 0x01) || !is386 || !pic_keeps_masked_edge()))
+    /* The request follows the input, unless the board holds a tick that came in
+       while IRQ0 was masked. */
+    if (!new_out && (!(pic.imr & 0x01) || !pic_keeps_masked_edge()))
         picintc(1);
 }
 

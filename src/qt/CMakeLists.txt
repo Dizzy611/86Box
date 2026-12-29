@@ -104,6 +104,8 @@ if(APPLE AND USE_QT6 AND VCPKG_TOOLCHAIN)
     find_package(Qt6Widgets/Qt6QMacStylePlugin REQUIRED)
     find_package(Qt6Gui/Qt6QICOPlugin REQUIRED)
     find_package(Qt6Gui/Qt6QICNSPlugin REQUIRED)
+    find_package(Qt6Network/QSecureTransportBackendPlugin)
+    find_package(Qt6Network/QTlsBackendOpenSSLPlugin)
 endif()
 
 if (UNIX)
@@ -222,6 +224,8 @@ add_library(ui STATIC
     qt_settingsotherperipherals.ui
     qt_settingspcmcia.cpp
     qt_settingspcmcia.hpp
+    qt_netlinkoptions.cpp
+    qt_netlinkoptions.hpp
     qt_pccard_menu.cpp
     qt_pccard_menu.hpp
     qt_settings_bus_tracking.cpp
@@ -232,6 +236,8 @@ add_library(ui STATIC
     qt_deviceconfig.cpp
     qt_deviceconfig.hpp
     qt_deviceconfig.ui
+    qt_couriersettings.cpp
+    qt_couriersettings.hpp
     qt_deviceconfig_pc98_118.cpp
     qt_deviceconfig_pc98_118.hpp
     qt_joystickconfiguration.cpp
@@ -599,6 +605,14 @@ if (APPLE AND CMAKE_MACOSX_BUNDLE)
     install_qt5_plugin("Qt${QT_MAJOR}::QMacStylePlugin" RUNTIME_PLUGINS ${prefix})
     install_qt5_plugin("Qt${QT_MAJOR}::QICOPlugin" RUNTIME_PLUGINS ${prefix})
     install_qt5_plugin("Qt${QT_MAJOR}::QICNSPlugin" RUNTIME_PLUGINS ${prefix})
+
+    if(QT_MAJOR EQUAL 6)
+        if(TARGET Qt${QT_MAJOR}::QSecureTransportBackendPlugin)
+            install_qt5_plugin("Qt${QT_MAJOR}::QSecureTransportBackendPlugin" RUNTIME_PLUGINS ${prefix})
+        elseif(TARGET Qt${QT_MAJOR}::QTlsBackendOpenSSLPlugin)
+            install_qt5_plugin("Qt${QT_MAJOR}::QTlsBackendOpenSSLPlugin" RUNTIME_PLUGINS ${prefix})
+        endif()
+    endif()
 
     # Install libraries that are loaded at runtime and not linked
     install_bundle_library("${GHOSTSCRIPT_LIB}" "libgs.dylib" RUNTIME_PLUGINS ${INSTALL_LIB_DIR})

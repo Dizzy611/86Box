@@ -195,11 +195,11 @@ int opcode_min_length[256] = { 2, 2, 2, 2, 2, 3, 1, 1, 2, 2, 2, 2, 2, 3, 1, 2,  
                            2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 2, 1, 1, 1, 1,   /* 0xex */
                            1, 1, 1, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 1, 2, 2 }; /* 0xfx */
 
-/* 0 = no, 1 = always, 2 = depends on second opcode, 3 = depends on mod/rm */
-int lock_legal[256]    = { 1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 2,   /* 0x0x */
-                           1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0,   /* 0x1x */
-                           1, 1, 1, 1, 1, 1, 4, 0, 1, 1, 1, 1, 1, 1, 4, 0,   /* 0x2x */
-                           1, 1, 1, 1, 1, 1, 4, 0, 0, 0, 0, 0, 0, 0, 4, 0,   /* 0x3x */
+/* 0 = no, 1 = with memory, 2 = depends on second opcode, 3 = depends on mod/rm */
+int lock_legal[256]    = { 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 2,   /* 0x0x */
+                           1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0,   /* 0x1x */
+                           1, 1, 0, 0, 0, 0, 4, 0, 1, 1, 0, 0, 0, 0, 4, 0,   /* 0x2x */
+                           1, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, 4, 0,   /* 0x3x */
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x4x */
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x5x */
                            0, 0, 0, 0, 4, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x6x */
@@ -223,7 +223,7 @@ int lock_legal_0f[256] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x7x */
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x8x */
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0x9x */
-                           0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,   /* 0xax */
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0,   /* 0xax */
                            1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 3, 1, 0, 0, 0, 0,   /* 0xbx */
                            1, 1, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0xcx */
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 0xdx */
@@ -231,7 +231,7 @@ int lock_legal_0f[256] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,   /* 
                            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }; /* 0xfx */
 
 /* (modrm >> 3) & 0x07 */
-int lock_legal_ba[8]   = { 0, 0, 0, 0, 1, 1, 1, 1 };
+int lock_legal_ba[8]   = { 0, 0, 0, 0, 0, 1, 1, 1 };
 
 /* (modrm >> 3) & 0x07 */
 int lock_legal_c7[8]   = { 0, 1, 0, 0, 0, 0, 0, 0 };
@@ -519,7 +519,7 @@ is_lock_legal(uint32_t fetchdat)
 
         legal = lock_legal[fetch_dat.b[0]];
         if (legal == 1)
-            legal = 1; // ((fetch_dat.b[1] >> 6) != 0x03);    /* reg is illegal */
+            legal = ((fetch_dat.b[1] >> 6) != 0x03);    /* reg is illegal */
         else if (legal == 2) {
             legal = lock_legal_0f[fetch_dat.b[1]];
             if (legal == 1)
@@ -580,6 +580,13 @@ static int prefetch_bytes = 0;
   - Data reads and writes use the same bus, so they queue behind code reads.
   - Execution is overlapped with the fetch: an instruction completes when its
     last byte has arrived, or when it has executed, whichever is later.
+  With the L2 off (memory timings in force), measured on a 380XD (Tillamook
+  233, 430TX with CC 82h, as during its POST timer test):
+  - An 8-byte code read costs one memory read, not 1.5.
+  - Data reads cost one memory read as well, but every switch between code and
+    data accesses costs one more memory read on the access after the switch
+    (probably a DRAM page change; the probe could not tell). With the L2 on
+    there is no such cost.
   Times here are in CPU cycles on a private clock that advances with `cycles`. */
 static int64_t pf_clk       = 0;  /* private clock */
 static int     pf_last      = 0;  /* `cycles` at the previous call */
@@ -589,16 +596,21 @@ static int64_t pf_arrive[2] = { 0, 0 }; /* arrival of the two 8-byte chunks of p
 static uint32_t pf_block    = 0;  /* 16-byte block last requested */
 static uint32_t pf_next     = 0;  /* address of the next instruction if sequential */
 static int      pf_valid    = 0;  /* pf_block/pf_next describe the current stream */
+static int      pf_data     = 0;  /* the last bus access was a data access */
 
 static void
 prefetch_run_uncached(int instr_cycles, int len, int reads, int reads_l, int writes, int writes_l)
 {
     /* From the read/write times in force, memory or L2 (cpu_update_waitstates()).
        Measured on a 380D with its L2 on (cpu_cycles_read 7): code read about 11,
-       data read about 9, data write about 7.5 CPU cycles. */
-    int      r      = (cpu_cycles_read * 3 + 1) / 2; /* 8-byte code read */
-    int      rd     = (cpu_cycles_read * 4) / 3;     /* data read */
-    int      wr     = cpu_cycles_write;              /* data write */
+       data read about 9, data write about 7.5 CPU cycles. Measured on a 380XD
+       with its L2 off (cpu_cycles_read 21): code read about 21.4, data read
+       21.4, and about 21 more after each switch between code and data. */
+    int      l2     = cpu_cache_ext_enabled;
+    int      r      = l2 ? ((cpu_cycles_read * 3 + 1) / 2) : cpu_cycles_read; /* 8-byte code read */
+    int      rd     = l2 ? ((cpu_cycles_read * 4) / 3) : cpu_cycles_read;     /* data read */
+    int      wr     = cpu_cycles_write;                                       /* data write */
+    int      sw     = l2 ? 0 : cpu_cycles_read;                               /* code <-> data switch */
     int      data   = reads + reads_l + writes + writes_l;
     uint32_t start  = cs + cpu_state.oldpc;
     uint32_t last   = start + len - 1;
@@ -617,6 +629,9 @@ prefetch_run_uncached(int instr_cycles, int len, int reads, int reads_l, int wri
         int      c0  = (start >> 3) & 1;
 
         req = (pf_bus_idle > pf_prev_done) ? pf_bus_idle : pf_prev_done;
+        if (pf_data)
+            req += sw;
+        pf_data      = 0;
         pf_arrive[0] = pf_arrive[1] = 0;
         for (int c = c0; c < 2; c++) {
             req += r;
@@ -630,6 +645,9 @@ prefetch_run_uncached(int instr_cycles, int len, int reads, int reads_l, int wri
     /* Bytes beyond the requested block: request whole blocks as they are reached */
     while ((last & ~0xfU) != pf_block && ((last & ~0xfU) - pf_block) < 0x80000000U) {
         req = (pf_bus_idle > pf_prev_done) ? pf_bus_idle : pf_prev_done;
+        if (pf_data)
+            req += sw;
+        pf_data = 0;
         for (int c = 0; c < 2; c++) {
             req += r;
             pf_arrive[c] = req;
@@ -645,6 +663,9 @@ prefetch_run_uncached(int instr_cycles, int len, int reads, int reads_l, int wri
     /* Data accesses queue behind whatever the bus is doing */
     if (data) {
         int64_t d = ((t0 > pf_bus_idle) ? t0 : pf_bus_idle) + (int64_t) (reads + reads_l) * rd + (int64_t) (writes + writes_l) * wr;
+        if (!pf_data)
+            d += sw;
+        pf_data     = 1;
         pf_bus_idle = d;
         if (d > ready)
             ready = d;
@@ -1787,7 +1808,7 @@ enter_smm(int in_hlt)
 
     cr4 = 0;
 
-    dr[7] = 0x400;
+    dr[7] = cpu_dr7_value(0);
     cpu_dr7_update();
 
     if (is_cxsmm) {
@@ -2499,7 +2520,7 @@ sysenter(UNUSED(uint32_t fetchdat))
     codegen_flat_ss = codegen_wide_ss = 0;
 #endif
 
-    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_V86);
+    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_NOTWIDE0SS | CPU_STATUS_V86);
     cpu_cur_status |= (CPU_STATUS_USE32 | CPU_STATUS_STACK32 | CPU_STATUS_NOT64K /* | CPU_STATUS_PMODE*/);
     set_use32(1);
     set_stack32(1);
@@ -2584,7 +2605,7 @@ sysexit(UNUSED(uint32_t fetchdat))
     codegen_flat_ss = codegen_wide_ss = 0;
 #endif
 
-    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS /* | CPU_STATUS_V86*/);
+    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_NOTWIDE0SS /* | CPU_STATUS_V86*/);
     cpu_cur_status |= (CPU_STATUS_USE32 | CPU_STATUS_STACK32 | CPU_STATUS_PMODE);
     flushmmucache_ring3();
     set_use32(1);
@@ -2644,7 +2665,7 @@ syscall_op(UNUSED(uint32_t fetchdat))
     codegen_flat_ss = codegen_wide_ss = 0;
 #endif
 
-    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_V86);
+    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_NOTWIDE0SS | CPU_STATUS_V86);
     cpu_cur_status |= (CPU_STATUS_USE32 | CPU_STATUS_STACK32 | CPU_STATUS_PMODE | CPU_STATUS_NOT64K);
     set_use32(1);
     set_stack32(1);
@@ -2703,7 +2724,7 @@ sysret(UNUSED(uint32_t fetchdat))
     codegen_flat_ss = codegen_wide_ss = 0;
 #endif
 
-    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS /* | CPU_STATUS_V86*/);
+    cpu_cur_status &= ~(CPU_STATUS_NOTFLATSS | CPU_STATUS_NOTWIDESS | CPU_STATUS_NOTWIDE0SS /* | CPU_STATUS_V86*/);
     cpu_cur_status |= (CPU_STATUS_USE32 | CPU_STATUS_STACK32 | CPU_STATUS_PMODE);
     flushmmucache_ring3();
     set_use32(1);

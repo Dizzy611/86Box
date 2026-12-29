@@ -45,8 +45,8 @@ plat_netsocket_create(int type)
     return fd;
 }
 
-SOCKET
-plat_netsocket_create_server(int type, unsigned short port)
+static SOCKET
+create_server(int type, unsigned short port, unsigned long address)
 {
     struct sockaddr_in sock_addr;
     SOCKET             fd  = -1;
@@ -62,8 +62,11 @@ plat_netsocket_create_server(int type, unsigned short port)
     memset(&sock_addr, 0, sizeof(struct sockaddr_in));
 
     sock_addr.sin_family      = AF_INET;
-    sock_addr.sin_addr.s_addr = INADDR_ANY;
+    sock_addr.sin_addr.s_addr = htonl(address);
     sock_addr.sin_port        = htons(port);
+
+    /* Don't let the remains of closed connections keep us from listening again. */
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (char *) &yes, sizeof(yes));
 
     if (bind(fd, (struct sockaddr *) &sock_addr, sizeof(struct sockaddr_in)) == -1) {
         plat_netsocket_close(fd);
@@ -79,6 +82,18 @@ plat_netsocket_create_server(int type, unsigned short port)
     setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char *) &yes, sizeof(yes));
 
     return fd;
+}
+
+SOCKET
+plat_netsocket_create_server(int type, unsigned short port)
+{
+    return create_server(type, port, INADDR_ANY);
+}
+
+SOCKET
+plat_netsocket_create_local_server(int type, unsigned short port)
+{
+    return create_server(type, port, 0x7f000001 /* 127.0.0.1 */);
 }
 
 void
