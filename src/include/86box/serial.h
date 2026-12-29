@@ -238,6 +238,8 @@ typedef struct serial_s {
        away with it. */
     serial_endpoint_t ep;
 
+    /* The PC87338's register banks, or NULL for a plain UART. */
+    struct serial_nsc_s *nsc;
 } serial_t;
 
 
@@ -411,6 +413,8 @@ extern const device_t i8251_device;
 extern const device_t ns8250_device;
 extern const device_t ns16450_device;
 extern const device_t ns16550_device;
+extern const device_t pc87338_scc1_device;
+extern const device_t pc87338_scc2_device;
 extern const device_t ns16650_device;
 extern const device_t ns16750_device;
 extern const device_t ns16850_device;

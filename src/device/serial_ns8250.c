@@ -34,21 +34,15 @@
 #include <86box/rom.h>
 #include <86box/fifo.h>
 #include <86box/serial.h>
+#include <86box/serial_nsc.h>
 #include <86box/mouse.h>
 #include <86box/nvr.h>
 #include <86box/acpi.h>
 
-enum {
-    SERIAL_INT_LSR       = 1,
-    SERIAL_INT_TIMEOUT   = 2,
-    SERIAL_INT_RECEIVE   = 4,
-    SERIAL_INT_TRANSMIT  = 8,
-    SERIAL_INT_MSR       = 16,
-    SERIAL_INT_RX_DMA_TC = 32,
-    SERIAL_INT_TX_DMA_TC = 64
-};
+/* Bits of serial_init()'s local value besides the UART type. */
+#define SERIAL_LOCAL_NSC    0x100 /* PC87338 register banks */
+#define SERIAL_LOCAL_NSC_IR 0x200 /* ... with the infrared half */
 
-void serial_update_ints(serial_t *dev);
 static void serial_xmit_d_empty_evt(void *priv);
 
 static int next_inst = 0;
@@ -92,6 +86,9 @@ serial_reset_port(serial_t *dev)
     dev->thr_empty  = 1;
     dev->tx_burst   = 0;
     dev->tx_held    = 0;
+
+    if (dev->nsc != NULL)
+        serial_nsc_reset(dev);
 
     serial_update_ints(dev);
     dev->irq_state = 0;
@@ -170,16 +167,25 @@ serial_update_ints(serial_t *dev)
     uint8_t ier_map[7] = { 0x04, 0x01, 0x01, 0x02, 0x08, 0x40, 0x80 };
     uint8_t iir_map[7] = { 0x06, 0x0c, 0x04, 0x02, 0x00, 0x0e, 0x0a };
 
+    uint8_t status    = dev->int_status;
+
+    if (serial_nsc_msr_masked(dev))
+        status &= ~SERIAL_INT_MSR;
+
     dev->iir = (dev->iir & 0xf0) | 0x01;
 
     for (uint8_t i = 0; i < 7; i++) {
-        if ((dev->ier & ier_map[i]) && (dev->int_status & (1 << i))) {
+        if ((dev->ier & ier_map[i]) && (status & (1 << i))) {
             dev->iir = (dev->iir & 0xf0) | iir_map[i];
             break;
         }
     }
 
-    serial_do_irq(dev, !(dev->iir & 0x01) && ((dev->mctrl & 8) || dev->irq_direct));
+    /* The PC87338's extended mode has its own interrupt logic, without OUT2. */
+    if (serial_nsc_extended(dev))
+        serial_do_irq(dev, serial_nsc_irq(dev));
+    else
+        serial_do_irq(dev, !(dev->iir & 0x01) && ((dev->mctrl & 8) || dev->irq_direct));
 
     /* Every change of the LSR but the FIFOs' comes through here. */
     serial_lsr_changed(dev);
@@ -363,7 +369,7 @@ serial_write_fifo(serial_t *dev, uint8_t dat)
                ((dev->type >= SERIAL_16550) && dev->fifo_enabled) ?
                fifo_get_count(dev->rcvr_fifo) : 0);
 
-    if ((dev != NULL) && !(dev->mctrl & 0x10))
+    if ((dev != NULL) && !(dev->mctrl & 0x10) && !serial_nsc_ir_mode(dev))
         write_fifo(dev, dat);
 }
 
@@ -372,6 +378,8 @@ serial_transmit(serial_t *dev, uint8_t val)
 {
     if (dev->mctrl & 0x10)
         write_fifo(dev, val);
+    else if (serial_nsc_ir_mode(dev))
+        return; /* Sent into the air: nothing is listening. */
     else if ((dev->ep.be != NULL) && (dev->ep.be->write_byte != NULL))
         dev->ep.be->write_byte(dev->ep.be->priv, val);
 }
@@ -396,7 +404,7 @@ serial_move_to_txsr(serial_t *dev)
     serial_log("serial_move_to_txsr(): FIFO %sabled, FIFO pos = %i\n", dev->fifo_enabled ? "en" : "dis",
                fifo_get_count(dev->xmit_fifo) & 0x0f);
 
-    if (!dev->fifo_enabled || (fifo_get_count(dev->xmit_fifo) == 0x0)) {
+    if (!dev->fifo_enabled || (fifo_get_count(dev->xmit_fifo) == 0x0) || serial_nsc_extended(dev)) {
         /* Update interrupts to signal THRE and that TXSR is no longer empty. */
         serial_update_ints(dev);
     }
@@ -636,29 +644,34 @@ serial_set_card_selected_feedback(serial_t *dev, uint8_t *reg_91)
 }
 
 void
-serial_write(uint16_t addr, uint8_t val, void *priv)
+serial_set_divisor(serial_t *dev, uint16_t divisor)
 {
-    serial_t *dev = (serial_t *) priv;
-    uint8_t   new_msr;
-    uint8_t   old;
+    dev->dlab = divisor;
+    serial_transmit_period(dev);
+    serial_update_speed(dev);
+}
 
-    serial_log("UART: [%04X:%08X] Write %02X to port %02X\n", CS, cpu_state.pc, val, addr);
+void
+serial_soft_reset_fifos(serial_t *dev)
+{
+    if (dev->fifo_enabled)
+        serial_reset_fifo(dev);
+}
 
-    if (dev->reg_91 != NULL)
-        *dev->reg_91 |= 0x01;
+void
+serial_16550_write(serial_t *dev, uint8_t reg, uint8_t val)
+{
+    uint8_t new_msr;
+    uint8_t old;
 
-    cycles -= ISA_CYCLES(8);
-
-    switch (addr & 7) {
+    switch (reg) {
         case 0:
             if (dev->lcr & 0x80) {
-                dev->dlab = (dev->dlab & 0xff00) | val;
-                serial_transmit_period(dev);
-                serial_update_speed(dev);
+                serial_set_divisor(dev, (dev->dlab & 0xff00) | val);
                 return;
             }
 
-            if (dev->fifo_enabled && (fifo_get_count(dev->xmit_fifo) < 16)) {
+            if (dev->fifo_enabled && (fifo_get_count(dev->xmit_fifo) < serial_nsc_tx_fifo_size(dev))) {
                 /* FIFO mode, begin transmitting. */
                 if (!(dev->transmit_enabled & 3)) /* else it runs already: do not stretch the bit */
                     timer_on_auto(&dev->transmit_timer, dev->transmit_period);
@@ -686,9 +699,7 @@ serial_write(uint16_t addr, uint8_t val, void *priv)
             break;
         case 1:
             if (dev->lcr & 0x80) {
-                dev->dlab = (dev->dlab & 0x00ff) | (val << 8);
-                serial_transmit_period(dev);
-                serial_update_speed(dev);
+                serial_set_divisor(dev, (dev->dlab & 0x00ff) | (val << 8));
                 return;
             }
             if ((val & 2) && (dev->lsr & 0x20))
@@ -873,18 +884,30 @@ serial_write(uint16_t addr, uint8_t val, void *priv)
     }
 }
 
-uint8_t
-serial_read(uint16_t addr, void *priv)
+void
+serial_write(uint16_t addr, uint8_t val, void *priv)
 {
     serial_t *dev = (serial_t *) priv;
-    uint8_t   ret = 0;
+
+    serial_log("UART: [%04X:%08X] Write %02X to port %02X\n", CS, cpu_state.pc, val, addr);
 
     if (dev->reg_91 != NULL)
         *dev->reg_91 |= 0x01;
 
     cycles -= ISA_CYCLES(8);
 
-    switch (addr & 7) {
+    if (dev->nsc != NULL)
+        serial_nsc_write(dev, addr & 7, val);
+    else
+        serial_16550_write(dev, addr & 7, val);
+}
+
+uint8_t
+serial_16550_read(serial_t *dev, uint8_t reg)
+{
+    uint8_t ret = 0;
+
+    switch (reg) {
         case 0:
             if (dev->lcr & 0x80) {
                 ret = dev->dlab & 0xff;
@@ -955,6 +978,25 @@ serial_read(uint16_t addr, void *priv)
         default:
             break;
     }
+
+    return ret;
+}
+
+uint8_t
+serial_read(uint16_t addr, void *priv)
+{
+    serial_t *dev = (serial_t *) priv;
+    uint8_t   ret;
+
+    if (dev->reg_91 != NULL)
+        *dev->reg_91 |= 0x01;
+
+    cycles -= ISA_CYCLES(8);
+
+    if (dev->nsc != NULL)
+        ret = serial_nsc_read(dev, addr & 7);
+    else
+        ret = serial_16550_read(dev, addr & 7);
 
     serial_log("UART: [%04X:%08X] Read %02X from port %02X\n", CS, cpu_state.pc, ret, addr);
     return ret;
@@ -1199,6 +1241,7 @@ serial_close(void *priv)
      */
     com_ports[dev->inst].serial = NULL;
 
+    serial_nsc_close(dev->nsc);
     free(dev);
 }
 
@@ -1207,7 +1250,8 @@ serial_reset(void *priv)
 {
     serial_t *dev = (serial_t *) priv;
 
-    if (serial_has_device(dev) || com_ports[dev->inst].char_port.type) {
+    /* The banks are chip state: they reset with or without anything attached. */
+    if (serial_has_device(dev) || com_ports[dev->inst].char_port.type || (dev->nsc != NULL)) {
         timer_disable(&dev->transmit_timer);
         timer_disable(&dev->timeout_timer);
         timer_disable(&dev->receive_timer);
@@ -1310,6 +1354,9 @@ serial_init(const device_t *info)
         fifo_reset_evt(dev->xmit_fifo);
         fifo_set_len(dev->xmit_fifo, 16);
 
+        if (info->local & SERIAL_LOCAL_NSC)
+            dev->nsc = serial_nsc_init(dev, !!(info->local & SERIAL_LOCAL_NSC_IR));
+
         serial_reset_port(dev);
     }
 
@@ -1376,6 +1423,34 @@ const device_t ns16550_device = {
     .internal_name = "ns16550",
     .flags         = 0,
     .local         = SERIAL_16550,
+    .init          = serial_init,
+    .close         = serial_close,
+    .reset         = serial_reset,
+    .available     = NULL,
+    .speed_changed = serial_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t pc87338_scc1_device = {
+    .name          = "National Semiconductor PC87338 SCC1",
+    .internal_name = "pc87338_scc1",
+    .flags         = 0,
+    .local         = SERIAL_16550 | SERIAL_LOCAL_NSC,
+    .init          = serial_init,
+    .close         = serial_close,
+    .reset         = serial_reset,
+    .available     = NULL,
+    .speed_changed = serial_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t pc87338_scc2_device = {
+    .name          = "National Semiconductor PC87338 SCC2 (infrared)",
+    .internal_name = "pc87338_scc2",
+    .flags         = 0,
+    .local         = SERIAL_16550 | SERIAL_LOCAL_NSC | SERIAL_LOCAL_NSC_IR,
     .init          = serial_init,
     .close         = serial_close,
     .reset         = serial_reset,

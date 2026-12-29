@@ -512,8 +512,15 @@ pc873xx_init(const device_t *info)
     if (info->local & PC87338)
         fdc_set_flags(dev->fdc, FDC_FLAG_DSR_RATE | FDC_FLAG_RESULT_CLEARS_INT);
 
-    dev->uart[0] = device_add_inst(&ns16550_device, 1);
-    dev->uart[1] = device_add_inst(&ns16550_device, 2);
+    /* [D] The PC87338's two serial controllers have register banks over the
+       16550, and the second one does infrared. */
+    if (info->local & PC87338) {
+        dev->uart[0] = device_add_inst(&pc87338_scc1_device, 1);
+        dev->uart[1] = device_add_inst(&pc87338_scc2_device, 2);
+    } else {
+        dev->uart[0] = device_add_inst(&ns16550_device, 1);
+        dev->uart[1] = device_add_inst(&ns16550_device, 2);
+    }
 
     dev->lpt = device_add_inst(&lpt_port_device, 1);
     lpt_set_cnfgb_readout(dev->lpt, 0x08);
