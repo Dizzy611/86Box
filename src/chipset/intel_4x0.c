@@ -2123,6 +2123,9 @@ i4x0_init(const device_t *info)
             regs[0x03] = 0x71; /* 82443BX */
             regs[0x06] = (regs[0x7a] & 0x02) ? 0x00 : 0x10;
             regs[0x08] = (regs[0x7a] & 0x02) ? 0x03 : 0x02;
+            /* Bits 16-23 name the revision a board was measured with. */
+            if (info->local >> 16)
+                regs[0x08] = (info->local >> 16) & 0xff;
             regs[0x10] = 0x08;
             regs[0x34] = (regs[0x7a] & 0x02) ? 0x00 : 0xa0;
             if (cpu_busspeed <= 66666667)
@@ -2433,6 +2436,21 @@ const device_t i440bx_no_agp_device = {
     .internal_name = "i440bx_no_agp",
     .flags         = DEVICE_PCI,
     .local         = 0x8200 | INTEL_440BX,
+    .init          = i4x0_init,
+    .close         = i4x0_close,
+    .reset         = i4x0_reset,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+/* The ThinkPad 380Z's 82443BX: no AGP, yet revision 02h. */
+const device_t i440bx_no_agp_rev02_device = {
+    .name          = "Intel 82443BX (No AGP, rev 02)",
+    .internal_name = "i440bx_no_agp_rev02",
+    .flags         = DEVICE_PCI,
+    .local         = 0x028200 | INTEL_440BX,
     .init          = i4x0_init,
     .close         = i4x0_close,
     .reset         = i4x0_reset,

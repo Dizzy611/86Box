@@ -3660,7 +3660,8 @@ neomagic_init_model(neomagic_t *dev, const device_t *info)
             dev->mmio_size           = 0x400000;
             dev->cursor_mmio_base    = 0x1000u;
             dev->pci_device_id       = 0x0005;
-            dev->pci_revision        = 0x20;   /* [X] Debian lspci; physical [M] unmeasured. */
+            /* Onboard: measured on the ThinkPad 380Z. Card: [X] Debian lspci. */
+            dev->pci_revision        = dev->onboard ? 0x12 : 0x20;
             dev->pci_command_mask    = 0x07;
             dev->chip_id             = 0x45;   /* [I] Distinct from NM2093 0x43; physical [M] unmeasured. */
             dev->default_cursor_addr = 0x0e9f; /* 0x27f800, 2 KiB below 2.5 MiB. */

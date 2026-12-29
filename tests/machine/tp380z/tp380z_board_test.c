@@ -57,7 +57,7 @@ mem_mapping_t   bios_high_mapping;
 int             flushmmucache_calls    = 0;
 
 /* Satisfy unused extern declarations referenced by headers / init function. */
-const device_t i440bx_no_agp_device           = { .name = "stub_440bx" };
+const device_t i440bx_no_agp_rev02_device     = { .name = "stub_440bx" };
 const device_t piix4e_device                  = { .name = "stub_piix4e" };
 const device_t pc873xx_device                 = { .name = "stub_pc873xx" };
 

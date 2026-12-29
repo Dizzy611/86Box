@@ -1333,7 +1333,7 @@ test_group7_pci_and_isolation(neomagic_t *nm22)
 
     neomagic_reset(nm22);
     CHECK(pci_read32(nm22, 0x00) == 0x000510c8u);
-    CHECK(neomagic_pci_read(0, 0x08, 1, nm22) == 0x20);
+    CHECK(neomagic_pci_read(0, 0x08, 1, nm22) == 0x12);
     CHECK(pci_read32(nm22, 0x2c) == 0x000510c8u);
     CHECK(pci_read32(nm22, 0x30) == 0x00000000u);
 
@@ -1503,6 +1503,7 @@ test_group8_b5_registers_and_device(neomagic_t *nm22, neomagic_t *nm20)
     neomagic_t *nm22_ext = neomagic_init(&neomagic_nm2200_device);
     CHECK(nm22_ext != NULL);
     CHECK(nm22_ext->onboard == 0);
+    CHECK(neomagic_pci_read(0, 0x08, 1, nm22_ext) == 0x20);
     CHECK(nm22_ext->dstn == NULL);
     CHECK(nm22_ext->rom.rom != NULL && nm22_ext->rom.sz == 0x10000);
     pci_write32(nm22_ext, 0x30, 0xffffffffu);
