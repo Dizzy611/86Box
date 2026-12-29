@@ -372,18 +372,25 @@ tp380z_ec_mailbox(void *priv)
 }
 
 /* IGHT05WW 88DA and 8922 access RAM at FA7C + offset. Writes below
-   E0h also schedule register-specific work via the table at 7F9E. */
+   E0h also schedule register-specific work via the table at 7F9E.
+   [B] 0Ah is no RAM but the keyboard controller's command byte: 88EE reads it
+   through 263C, and a write takes the path of KBC command 60h (2642, 1F6C).
+   The BIOS disables the keyboard and the stick with it around a suspend or a
+   hibernation and puts the saved byte back afterwards. [M] A 380XD has the
+   same command byte, 57h, before and after a hibernation. */
 static void
 tp380z_ec_register(tp380z_ec_t *ec, int write)
 {
     const uint8_t addr = ec->addr;
 
     if (!write) {
-        if (addr == 0x0a || addr == 0x4e) {
+        void *kbc = (addr == 0x0a) ? device_get_priv(&kbc_at_device) : NULL;
+
+        if (addr == 0x4e) {
             tp380z_log("TP380Z EC: unmodelled special read %02X\n", addr);
             return;
         }
-        ec->output = ec->regs[addr];
+        ec->output = (kbc != NULL) ? kbc_at_get_command_byte(kbc) : ec->regs[addr];
         ec->status |= EC_OBF;
         tp380z_log("TP380Z EC: RAM %02X -> %02X\n", addr, ec->output);
         return;
@@ -394,7 +401,14 @@ tp380z_ec_register(tp380z_ec_t *ec, int write)
         return;
     }
 
-    if (addr == 0x49) {
+    if (addr == 0x0a) {
+        void *kbc = device_get_priv(&kbc_at_device);
+
+        ec->regs[addr] = ec->input;
+        if (kbc != NULL)
+            kbc_at_set_command_byte(kbc, ec->input);
+        tp380z_log("TP380Z EC: KBC command byte <- %02X\n", ec->input);
+    } else if (addr == 0x49) {
         /* 856A merges the new mask with the previous one. */
         ec->regs[addr] |= ec->input;
     } else {

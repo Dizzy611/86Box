@@ -165,6 +165,11 @@ mouse_ps2_trackpoint_wire(int present, int connected)
 
 void mouse_ps2_trackpoint_ram(const uint8_t *image) { (void) image; }
 void kbc_at_set_tp380xd(int on) { (void) on; }
+static uint8_t kbc_command_byte = 0x57;
+const device_t kbc_at_device    = { .name = "KBC stub" };
+void *device_get_priv(const device_t *dev) { return (dev == &kbc_at_device) ? &kbc_command_byte : NULL; }
+uint8_t kbc_at_get_command_byte(void *priv) { return *(uint8_t *) priv; }
+void kbc_at_set_command_byte(void *priv, uint8_t val) { *(uint8_t *) priv = val; }
 void keyboard_at_set_id(uint8_t second) { (void) second; }
 void kbc_at_dev_set_timing(uint8_t inst, const kbc_at_dev_timing_t *timing) { (void) inst; (void) timing; }
 
@@ -449,6 +454,12 @@ test_ec(void)
     ec_complete();
     CHECK(ec_read(0x50) == 0 && ec_read(0x51) == 0x90, "empty socket NACK");
     CHECK(ec_read(0x54) == 0xaa, "NACK preserves data");
+    /* IGHT05WW 263C/2642: 0Ah is the keyboard controller's command byte. */
+    CHECK(ec_read(0x0a) == 0x57, "EC 0A reads the KBC command byte");
+    ec_write(0x0a, 0x34);
+    CHECK(kbc_command_byte == 0x34, "EC 0A writes the KBC command byte");
+    kbc_command_byte = 0x57;
+    CHECK(ec_read(0x0a) == 0x57, "EC 0A follows the KBC");
     /* IGHT05WW 85D0: a write to RAM 29h is a command the EC clears when done,
        whatever the value; the SMM suspend handler polls it until it reads 0. */
     for (uint8_t cmd = 0; cmd < 3; cmd++) {

@@ -361,6 +361,8 @@ extern void     keyboard_at_set_id(uint8_t second);
 extern void     kbc_at_dev_set_timing(uint8_t inst, const kbc_at_dev_timing_t *timing);
 extern uint8_t  kbc_at_read_p(void *priv, uint8_t port, uint8_t mask);
 extern void     kbc_at_write_p(void *priv, uint8_t port, uint8_t mask, uint8_t val);
+extern uint8_t  kbc_at_get_command_byte(void *priv);
+extern void     kbc_at_set_command_byte(void *priv, uint8_t val);
 
 extern void         kbc_at_set_fast_reset(uint8_t new_fast_reset);
 extern void         kbc_at_port_handler(int num, int set, uint16_t port, void *priv);
