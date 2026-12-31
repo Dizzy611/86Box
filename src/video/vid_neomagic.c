@@ -2764,8 +2764,9 @@ neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
     } else if (reg) {
         unsigned shift = (offset & 3) * 8;
         *reg           = (*reg & ~(0xffu << shift)) | ((uint32_t) val << shift);
-        if (offset == NM_BLT_CONTROL + 1)
-            dev->gr[0x45] = val;
+        /* GR45 follows the second byte [M: 380D]; GR44-47 are the whole register on the NM2160 [B]. */
+        if (offset == NM_BLT_CONTROL + 1 || (dev->model == NEOMAGIC_NM2160 && (offset & ~3u) == NM_BLT_CONTROL))
+            dev->gr[0x44 + (offset & 3)] = val;
         if (dev->model == NEOMAGIC_NM2200) {
             int dst_trigger = !!(dev->blt_mode & NM2200_BLT_TRIGGER_DST);
             if ((dst_trigger && offset == NM_BLT_DST + 3) || (!dst_trigger && offset == NM_BLT_EXTENT + 3))
@@ -3274,6 +3275,17 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
                     break;
                 case 0x11:
                     neomagic_mapping(dev);
+                    break;
+                case 0x44 ... 0x47:
+                    /*
+                     * The blitter control register, a byte each: the 380XD VBIOS loads 600F0100h
+                     * through them, and restores them after a suspend [B]. The Windows 95 driver
+                     * then draws without writing the depth and width byte again [D].
+                     */
+                    if (dev->model == NEOMAGIC_NM2160) {
+                        const unsigned shift = (index & 3) * 8;
+                        dev->blt_control     = (dev->blt_control & ~(0xffu << shift)) | ((uint32_t) val << shift);
+                    }
                     break;
                 case 0x15:
                     /* A bank switch ends the NM2093's write stream. */
