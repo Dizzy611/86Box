@@ -106,9 +106,33 @@ test_copy(void)
     CHECK(!dst->line[0][0] && !dst->line[15][15] && dst->line[0][16] == 0x12345678);
 }
 
+/* The 380XD's panel shows 480 centred lines from row 56, 400 lines from row 100. */
+static void
+test_nm2160_centring(void)
+{
+    static const int   lines[3][3] = { { NEOMAGIC_NM2160, 480, 56 }, { NEOMAGIC_NM2160, 400, 100 }, { NEOMAGIC_NM2093, 480, 60 } };
+    static uint32_t    pixels[600][800], first[640];
+    static bitmap_t    src, dst;
+    static neomagic_t  xd;
+
+    first[0]    = 0x123456;
+    src.line[0] = first;
+    for (int y = 0; y < 600; y++)
+        dst.line[y] = pixels[y];
+    xd.svga.priv = &xd;
+    xd.panel_id  = 3;
+    for (int i = 0; i < 3; i++) {
+        xd.model = lines[i][0];
+        neomagic_panel_copy(&xd.svga, &src, &dst, 0, 0, 640, lines[i][1], 800, 600);
+        for (int y = 0; y < 600; y++)
+            CHECK(pixels[y][80] == (y == lines[i][2] ? 0x123456u : 0u));
+    }
+}
+
 int
 main(void)
 {
+    test_nm2160_centring();
     for (int id = 0; id < 8; id++) {
         dstn_t *panel = neomagic_dstn_create(id);
         CHECK(!!panel == (id == 1 || id == 3 || id == 4 || id == 7));

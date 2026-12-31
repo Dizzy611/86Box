@@ -2011,6 +2011,113 @@ test_group11_nm2160_measured(neomagic_t *nm20)
     neomagic_close(xd);
 }
 
+/* -------- Group 12: values read from an NM2160 on a ThinkPad 380XD (XDPAN probe) -------- */
+static void
+seq_write(neomagic_t *dev, uint8_t index, uint8_t val)
+{
+    neomagic_out(0x3c4, index, dev);
+    neomagic_out(0x3c5, val, dev);
+}
+
+static void
+test_group12_nm2160_reads(neomagic_t *nm20)
+{
+    mock_cfg_panel = 3;
+    neomagic_t *xd = neomagic_init(&neomagic_nm2160_onboard_device);
+    CHECK(xd != NULL);
+    svga_t *s = &xd->svga;
+    setup_card_basic(xd, 1);
+    neomagic_pci_write(0, 0x16, 1, 0x20, xd); /* BAR1 0x49200000 */
+    neomagic_pci_write(0, 0x04, 1, 0x07, xd);
+    gr_write(xd, 0x11, 0xc0);
+
+    /* GR70-79 follow the MMIO cursor registers; only the enable bit reads back there. */
+    mmio_writel_off(xd, NM_CURSOR_X, 0x064u);
+    mmio_writel_off(xd, NM_CURSOR_Y, 0x123u);
+    mmio_writel_off(xd, NM_CURSOR_BG, 0x0000ffu);
+    mmio_writel_off(xd, NM_CURSOR_FG, 0xff0000u);
+    mmio_writel_off(xd, NM_CURSOR_CONTROL, 1);
+    static const uint8_t alias[10] = { 0x64, 0x00, 0x23, 0x01, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff };
+    for (unsigned i = 0; i < 10; i++)
+        CHECK(gr_read(xd, 0x70 + i) == alias[i]);
+    CHECK(gr_read(xd, 0x82) == 1);
+    CHECK(neomagic_mmio_readl(xd->mmio_base + NM_CURSOR_CONTROL, xd) == 1);
+    for (unsigned o = NM_CURSOR_X; o <= NM_CURSOR_ADDRESS; o += 4)
+        CHECK(neomagic_mmio_readl(xd->mmio_base + o, xd) == 0);
+
+    /* GR05 bit 4 does not make graphics mode reads odd/even; GR06 bit 1 is needed as well [I]. */
+    neomagic_t *both[2] = { xd, nm20 };
+    for (unsigned i = 0; i < 2; i++) {
+        svga_t *t = &both[i]->svga;
+        seq_write(both[i], 4, 0x06);
+        gr_write(both[i], 0x03, 0x00);
+        gr_write(both[i], 0x06, 0x05);
+        gr_write(both[i], 0x05, 0x10);
+        CHECK(!!t->chain2_read == (i == 1));
+        gr_write(both[i], 0x06, 0x0e);
+        CHECK(t->chain2_read);
+        gr_write(both[i], 0x06, 0x05);
+        gr_write(both[i], 0x05, 0x00);
+        CHECK(!t->chain2_read);
+    }
+
+    /* Read mode 1 compares colours in chain-4 too, also after a byte read has set the fast path up. */
+    memset(s->vram, 0, 0x100);
+    seq_write(xd, 4, 0x0e);
+    gr_write(xd, 0x01, 0x00);
+    gr_write(xd, 0x08, 0xff);
+    s->read_bank = 0;
+    gr_write(xd, 0x02, 0x06);
+    gr_write(xd, 0x07, 0x00);
+    gr_write(xd, 0x05, 0x08);
+    CHECK(!s->fast && s->read(0xa0000, s) == 0xff);
+    gr_write(xd, 0x02, 0x09);
+    gr_write(xd, 0x07, 0x02);
+    CHECK(s->read(0xa0000, s) == 0xff);
+    gr_write(xd, 0x02, 0x0c);
+    gr_write(xd, 0x07, 0x08);
+    CHECK(s->read(0xa0000, s) == 0x00);
+    gr_write(xd, 0x05, 0x00);
+    s->vram[1] = 0x5a;
+    CHECK(s->read(0xa0001, s) == 0x5a);
+
+    /* On an expanded 640-pixel line the cursor stays 64 panel pixels wide at panel X. */
+    uint32_t *line = mock_monitor.target_buffer->line[10];
+    xd->gr[0x20]      = 0x02;
+    xd->gr[0x30]      = 0xc2;
+    xd->panel_scaling = 1;
+    s->hdisp          = 640;
+    s->vdisp          = 480;
+    s->dpms           = 0;
+    s->scrblank       = 0;
+    s->x_add          = 0;
+    memset(&s->vram[0x1ff000], 0, 0x400);
+    memset(&s->vram[0x1ff008], 0xff, 8);
+    mmio_writel_off(xd, NM_CURSOR_FG, 0x00ff00u);
+    memset(line, 0, 640 * sizeof(uint32_t));
+    s->hwcursor_latch.addr = 0x1ff000u;
+    s->hwcursor_latch.x    = 60;
+    neomagic_cursor_draw(s, 10);
+    for (int x = 0; x < 640; x++) {
+        const int panel = (x * 800 + 639) / 640; /* first panel pixel of this desktop pixel */
+        CHECK((line[x] == 0x00ff00u) == (panel >= 60 && panel < 124));
+    }
+    xd->gr[0x30] = 0xd2;
+    memset(line, 0, 640 * sizeof(uint32_t));
+    s->hwcursor_latch.addr = 0x1ff000u;
+    neomagic_cursor_draw(s, 10);
+    for (int x = 0; x < 640; x++)
+        CHECK((line[x] == 0x00ff00u) == (x >= 60 && x < 124));
+    xd->panel_scaling = 0;
+
+    /* 5-bit components reach the panel one 6-bit step short of full. */
+    xd->gr[0x20] = 0x02;
+    CHECK((s->conv_16to32(s, 0xffff, 16) & 0xffffff) == 0xfbfffb && (s->conv_16to32(s, 0x7fff, 15) & 0xffffff) == 0xfbfbfb);
+    CHECK((s->conv_16to32(s, 0, 16) & 0xffffff) == 0);
+
+    neomagic_close(xd);
+}
+
 int
 main(void)
 {
@@ -2037,6 +2144,7 @@ main(void)
     test_group9_nm2160(nm20);
     test_group10_nm2160_addressing();
     test_group11_nm2160_measured(nm20);
+    test_group12_nm2160_reads(nm20);
 
     neomagic_close(nm20);
     neomagic_close(nm22);

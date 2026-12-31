@@ -2493,6 +2493,8 @@ svga_read_common(uint32_t addr, uint8_t linear, void *priv)
             return 0xff;
         latch_addr = (addr & svga->vram_mask) & ~3;
         svga_load_latches(svga, latch_addr, count);
+        if (!linear && svga->readmode && (svga->adv_flags & FLAG_CHAIN4_COMPARE))
+            return svga_color_compare(svga, count);
         return svga->vram[addr & svga->vram_mask];
     } else if (svga->chain4 && !svga->force_old_addr) {
         readplane = addr & 3;

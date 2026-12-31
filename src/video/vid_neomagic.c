@@ -896,6 +896,38 @@ neomagic_cursor_update(neomagic_t *dev)
     svga->fullchange    = svga->monitor->mon_changeframecount;
 }
 
+static void neomagic_panel_size(uint8_t model, uint8_t panel_id, int *pw, int *ph);
+
+static int64_t
+neomagic_ceil_div(int64_t a, int64_t b)
+{
+    return a >= 0 ? (a + b - 1) / b : -((-a) / b);
+}
+
+/* With Native Panel Scaling and Fn+F8 expansion on, the overlay is stepped in
+   panel pixels (the driver programs 95/800 of a pixel per panel pixel for a
+   640-wide destination on the 800x600 panel) while the destination rectangle
+   stays in desktop coordinates. The panel copy replicates one desktop pixel
+   over the panel pixels that map to it, so sample the overlay at the first
+   panel pixel and line of each desktop pixel. Same conditions as the copy.
+   Seen with the 380D's driver on the NM2093, and on the NM2160 [M: 380XD], whose
+   overlay also starts one panel pixel further left; that is not modelled. The
+   NM2200 keeps the desktop-pixel step until it is checked [I]. */
+static int
+neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
+{
+    neomagic_t *dev = svga->priv;
+
+    if (dev->model == NEOMAGIC_NM2200 || !dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
+        return 0;
+    neomagic_panel_size(dev->model, dev->panel_id, pw, ph);
+    *sw = svga->hdisp;
+    *sh = svga->vdisp;
+    if (*sw <= 0 || *sh <= 0 || *sw > *pw || *sh > *ph || (*sw == *pw && *sh == *ph))
+        return 0;
+    return 1;
+}
+
 static uint32_t
 neomagic_cursor_color(uint32_t color)
 {
@@ -914,8 +946,25 @@ neomagic_cursor_draw(svga_t *svga, int displine)
     if (address + NM_CURSOR_ROW_BYTES <= dev->vram_size && displine >= 0 && displine < 2048 && svga->monitor->target_buffer && svga->monitor->target_buffer->line[displine]) {
         uint32_t fg = neomagic_cursor_color(neomagic_cursor_reg(dev, NM_CURSOR_FG));
         uint32_t bg = neomagic_cursor_color(neomagic_cursor_reg(dev, NM_CURSOR_BG));
-        for (unsigned x = 0; x < NM_CURSOR_SIZE; x++) {
-            int     dst    = xbase + x;
+        /*
+         * On an expanded screen the NM2160 keeps the cursor 64 panel pixels wide and
+         * takes X as a panel position; only the lines are repeated [M: 380XD]. The
+         * panel copy widens this line, so give each desktop pixel the cursor pixel
+         * at the first panel pixel it covers.
+         */
+        int       pw = 0, ph = 0, sw = 0, sh = 0;
+        const int stretch = dev->model == NEOMAGIC_NM2160 && neomagic_overlay_stretch(svga, &pw, &ph, &sw, &sh);
+        const int first   = stretch ? (int) neomagic_ceil_div((int64_t) svga->hwcursor_latch.x * sw, pw) : 0;
+
+        for (unsigned n = 0; n < NM_CURSOR_SIZE; n++) {
+            unsigned x   = n;
+            int      dst = xbase + n;
+            if (stretch) {
+                x   = (unsigned) neomagic_ceil_div((int64_t) (first + n) * pw, sw) - svga->hwcursor_latch.x;
+                dst = first + n + svga->x_add;
+                if (x >= NM_CURSOR_SIZE || first + (int) n >= sw)
+                    break;
+            }
             uint8_t bit    = 0x80 >> (x & 7);
             int     source = !!(svga->vram[address + x / 8] & bit);
             int     mask   = !!(svga->vram[address + 8 + x / 8] & bit);
@@ -1014,6 +1063,24 @@ neomagic_overlay_yuy2(const uint8_t *p, unsigned odd)
     b = b < 0 ? 0 : b > 255 ? 255
                             : b;
     return (r << 16) | (g << 8) | b;
+}
+
+/*
+ * The NM2160 hands 5-bit components to the panel's 6-bit levels with a zero low
+ * bit: full red and blue were on 63/64 of the time at 16 bpp and full green
+ * always, against always for all three at 8 bpp [M: 380XD]. Only the ends of the
+ * range were measured, and 15 bpp is inferred. The overlay is not affected.
+ */
+static uint32_t
+neomagic_conv_16to32(svga_t *svga, uint16_t color, uint8_t bpp)
+{
+    const neomagic_t *dev = svga->priv;
+
+    if (!(dev->gr[0x20] & 0x02))
+        return svga_conv_16to32(svga, color, bpp);
+    if (bpp == 15)
+        return makecol32(video_6to8[(color >> 9) & 0x3e], video_6to8[(color >> 4) & 0x3e], video_6to8[(color << 1) & 0x3e]);
+    return makecol32(video_6to8[(color >> 10) & 0x3e], video_6to8[(color >> 5) & 0x3f], video_6to8[(color << 1) & 0x3e]);
 }
 
 static uint32_t
@@ -1189,7 +1256,22 @@ neomagic_dstn_set(const monitor_t *monitor, int brightness, int contrast, int sa
 }
 
 #define NM2093_LCD_FRAME_HZ 60.45
+#define NM2160_LCD_FRAME_HZ 80.81 /* 2,887,478 CPU clocks at 233.33 MHz in every mode [M: 380XD]. */
 #define NM2093_LCD_VBLANK_LINES 28
+
+/* The panel's own frame rate, or 0 where the CRTC timings are kept: the NM2160's
+   was measured on the 380XD's 800x600 dual-scan panel, the NM2200's was not [I]. */
+static double
+neomagic_lcd_frame_hz(const neomagic_t *dev)
+{
+    if (!(dev->gr[0x20] & 0x02))
+        return 0.0;
+    if (dev->model == NEOMAGIC_NM2093)
+        return NM2093_LCD_FRAME_HZ;
+    if (dev->model == NEOMAGIC_NM2160 && dev->panel_id == 3)
+        return NM2160_LCD_FRAME_HZ;
+    return 0.0;
+}
 
 /*
  * The 380D reports about 96-111 us of retrace at both 640 and 800 pixels.
@@ -1238,6 +1320,9 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
     if (blank || oversized || !stretch || (src_w == pw && src_h == ph && !text_8dot)) {
         int ox = oversized ? 0 : (pw - src_w) / 2;
         int oy = oversized ? 0 : (ph - src_h) / 2;
+        /* The 380XD shows 480 lines from panel row 56, but 400 lines from row 100 [M: 380XD]. */
+        if (!oversized && dev->model == NEOMAGIC_NM2160 && dev->panel_id == 3 && src_h == 480)
+            oy = 56;
         int cw = MIN(src_w, pw);
         int ch = MIN(src_h, ph);
         int visible = !blank && x_start > -cw && x_start < 2048;
@@ -1379,35 +1464,6 @@ neomagic_panel_blit(svga_t *svga, int x_start, int y_start, int src_w, int src_h
     video_blit_memtoscreen_monitor(0, 0, pw, ph, svga->monitor);
     video_wait_for_blit_monitor(svga->monitor);
     svga->monitor->target_buffer = src_buf;
-    return 1;
-}
-
-static int64_t
-neomagic_ceil_div(int64_t a, int64_t b)
-{
-    return a >= 0 ? (a + b - 1) / b : -((-a) / b);
-}
-
-/* With Native Panel Scaling and Fn+F8 expansion on, the overlay is stepped in
-   panel pixels (the driver programs 95/800 of a pixel per panel pixel for a
-   640-wide destination on the 800x600 panel) while the destination rectangle
-   stays in desktop coordinates. The panel copy replicates one desktop pixel
-   over the panel pixels that map to it, so sample the overlay at the first
-   panel pixel and line of each desktop pixel. Same conditions as the copy.
-   Seen with the 380D's driver on the NM2093 only; the other chips keep the
-   desktop-pixel step until their drivers are checked [I]. */
-static int
-neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
-{
-    neomagic_t *dev = svga->priv;
-
-    if (dev->model != NEOMAGIC_NM2093 || !dev->panel_scaling || !(dev->gr[0x20] & 0x02) || (dev->gr[0x30] & 0x10) || svga->dpms || svga->scrblank)
-        return 0;
-    neomagic_panel_size(dev->model, dev->panel_id, pw, ph);
-    *sw = svga->hdisp;
-    *sh = svga->vdisp;
-    if (*sw <= 0 || *sh <= 0 || *sw > *pw || *sh > *ph || (*sw == *pw && *sh == *ph))
-        return 0;
     return 1;
 }
 
@@ -2729,8 +2785,12 @@ neomagic_mmio_read(uint32_t addr, void *priv)
     if (dev->model == NEOMAGIC_NM2160 && offset >= NM2160_BM_FIRST && offset <= NM2160_BM_LAST)
         return dev->nm2160_bm[offset - NM2160_BM_FIRST];
     /* DOS text and active 16-bit cursor probes read zero; writes remain latched. */
-    if (offset >= dev->cursor_mmio_base && offset < dev->cursor_mmio_base + sizeof(dev->cursor_regs))
+    if (offset >= dev->cursor_mmio_base && offset < dev->cursor_mmio_base + sizeof(dev->cursor_regs)) {
+        /* The NM2160 reads its enable bit back; X, Y, colours and address read zero [M: 380XD]. */
+        if (dev->model == NEOMAGIC_NM2160 && offset == dev->cursor_mmio_base)
+            return dev->gr[0x82] & 1;
         return 0;
+    }
     if (reg)
         return *reg >> ((offset & 3) * 8);
     if (dev->model == NEOMAGIC_NM2160) {
@@ -2744,6 +2804,13 @@ neomagic_mmio_read(uint32_t addr, void *priv)
     }
     return 0xff;
 }
+
+/* The cursor registers behind GR70-79. */
+static const uint16_t neomagic_cursor_alias[10] = {
+    NM_CURSOR_X, NM_CURSOR_X + 1, NM_CURSOR_Y, NM_CURSOR_Y + 1,
+    NM_CURSOR_BG, NM_CURSOR_BG + 1, NM_CURSOR_BG + 2,
+    NM_CURSOR_FG, NM_CURSOR_FG + 1, NM_CURSOR_FG + 2
+};
 
 static void
 neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
@@ -2784,6 +2851,13 @@ neomagic_mmio_write(uint32_t addr, uint8_t val, void *priv)
             dev->gr[0x85] = val;
         else if (dev->cursor_addr_gr && offset == dev->cursor_mmio_base + 0x15)
             dev->gr[0x88] = val;
+        /* On the NM2160, GR70-79 read back what MMIO wrote [M: 380XD]. */
+        if (dev->model == NEOMAGIC_NM2160) {
+            for (unsigned i = 0; i < sizeof(neomagic_cursor_alias) / sizeof(neomagic_cursor_alias[0]); i++) {
+                if (neomagic_cursor_alias[i] == offset)
+                    dev->gr[0x70 + i] = val;
+            }
+        }
         neomagic_cursor_update(dev);
     } else if (offset >= NM_BLT_DATA) {
         neomagic_transfer_write(dev, offset, val, 1);
@@ -2964,14 +3038,15 @@ neomagic_vclk(const neomagic_t *dev, svga_t *svga)
      * is what the 800x600 VBIOS timings give (1056x628 at 40.09 MHz). Set the
      * dot clock so the frame, as the CRTC programs it, lasts one panel frame.
      * The line time here is the one svga_recalctimings() derives, including
-     * the doubling for SR01 bit 3. The NM2093's panel only: the other chips
-     * keep the CRTC timings until their panels are measured [I].
+     * the doubling for SR01 bit 3. The 380XD's NM2160 does the same at its
+     * own rate, in modes 03h, 12h, 13h and VBE 100h-103h, 114h, 115h [M: 380XD].
      */
-    if (dev->model == NEOMAGIC_NM2093 && (dev->gr[0x20] & 0x02)) {
+    const double lcd_hz = neomagic_lcd_frame_hz(dev);
+    if (lcd_hz > 0.0) {
         const double dots = (double) svga->htotal * svga->char_width * ((svga->seqregs[1] & 8) ? 2.0 : 1.0) * svga->vtotal;
 
         if (dots > 0.0)
-            freq = dots * NM2093_LCD_FRAME_HZ;
+            freq = dots * lcd_hz;
     }
     svga->clock = (cpuclock * (double) (1ULL << 32)) / freq;
     return freq;
@@ -3402,15 +3477,8 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
                      * Position and colours through the graphics controller, for when
                      * the MMIO window is off (driver-derived: the Win3.1 24bpp driver).
                      */
-                    {
-                        static const uint16_t cursor_alias[10] = {
-                            NM_CURSOR_X, NM_CURSOR_X + 1, NM_CURSOR_Y, NM_CURSOR_Y + 1,
-                            NM_CURSOR_BG, NM_CURSOR_BG + 1, NM_CURSOR_BG + 2,
-                            NM_CURSOR_FG, NM_CURSOR_FG + 1, NM_CURSOR_FG + 2
-                        };
-                        dev->cursor_regs[cursor_alias[index - 0x70] - NM_CURSOR_CONTROL] = val;
-                        neomagic_cursor_update(dev);
-                    }
+                    dev->cursor_regs[neomagic_cursor_alias[index - 0x70] - NM_CURSOR_CONTROL] = val;
+                    neomagic_cursor_update(dev);
                     break;
                 case 0x82:
                     dev->cursor_regs[0] = val;
@@ -3477,6 +3545,16 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
                      dev->log_prefix, CS, cpu_state.pc, svga->dac_addr, svga->dac_r, svga->dac_g, val);
     }
     svga_out(addr, val, svga);
+    if (dev->model == NEOMAGIC_NM2160 && (addr == 0x3cf || addr == 0x3c5)) {
+        /*
+         * GR05 bit 4 alone does not make reads odd/even: with GR06 = 05h they stayed planar [M: 380XD].
+         * That GR06 bit 1 (chain odd/even) turns it on, as in the text modes, is inferred.
+         */
+        svga->chain2_read = (svga->gdcreg[5] & 0x10) && (svga->gdcreg[6] & 0x02);
+        /* The fast path returns plain bytes, so read mode 1 cannot use it. */
+        if (svga->readmode)
+            svga->fast = 0;
+    }
     if (addr == 0x3cf && svga->gdcaddr == 6 && !(dev->pci_command & PCI_COMMAND_MEM))
         mem_mapping_disable(&svga->mapping);
 }
@@ -3947,6 +4025,10 @@ neomagic_init(const device_t *info)
         dev->svga.vsync_callback = neomagic_vsync;
     dev->svga.panel_blit         = neomagic_panel_blit;
     dev->svga.adv_flags |= FLAG_CHAIN2_LATCH | FLAG_NM_WIDE_READ;
+    if (dev->model == NEOMAGIC_NM2160) {
+        dev->svga.adv_flags |= FLAG_CHAIN4_COMPARE; /* [M: 380XD] */
+        dev->svga.conv_16to32 = neomagic_conv_16to32;
+    }
     dev->svga.packed_chain4      = 1;
     dev->svga.hwcursor.cur_xsize = dev->svga.hwcursor.cur_ysize = NM_CURSOR_SIZE;
     mem_mapping_set_handler(&dev->svga.mapping, neomagic_read, neomagic_readw, neomagic_readl,

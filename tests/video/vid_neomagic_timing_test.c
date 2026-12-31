@@ -207,13 +207,45 @@ test_other_chips(void)
         CHECK(neomagic_status(&dev, 0x31) == 0x31 && neomagic_status(&dev, 0x39) == 0x39);
         dev.panel_scaling = 1;
         dev.svga.vdisp    = 480;
-        CHECK(!neomagic_overlay_stretch(&dev.svga, &pw, &ph, &sw, &sh));
+        dev.panel_id      = 3;
+        dev.gr[0x30]      = 0xc2;
+        CHECK(neomagic_overlay_stretch(&dev.svga, &pw, &ph, &sw, &sh) == (models[i] == NEOMAGIC_NM2160));
     }
+}
+
+/* The 380XD's panel runs at 80.81 Hz in every mode; without the LCD the CRTC timings count. */
+static void
+test_lcd_frame_rate(void)
+{
+    static const int modes[][3] = { { 1056, 628, 0 }, { 800, 525, 0 }, { 800, 449, 0 }, { 400, 449, 8 } };
+
+    for (unsigned i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        for (int lcd = 0; lcd < 2; lcd++) {
+            setup(640, 1);
+            dev.model               = NEOMAGIC_NM2160;
+            dev.panel_id            = 3;
+            dev.gr[0x20]            = lcd ? 2 : 1;
+            dev.gr[0x98]            = 0xc1;
+            dev.gr[0x9c]            = 0x09;
+            dev.svga.miscout        = 0;
+            dev.svga.seqregs[1]     = modes[i][2];
+            dev.svga.char_width     = 8;
+            dev.svga.htotal         = modes[i][0] / 8;
+            dev.svga.vtotal         = modes[i][1];
+            const double dots  = (double) modes[i][0] * modes[i][1] * (modes[i][2] ? 2 : 1);
+            const double frame = neomagic_vclk(&dev, &dev.svga) / dots;
+            CHECK(lcd ? (frame > 80.80 && frame < 80.82) : (frame > 47.24e6 / dots && frame < 47.26e6 / dots));
+        }
+    }
+    dev.gr[0x20] = 2;
+    dev.model    = NEOMAGIC_NM2200;
+    CHECK(neomagic_lcd_frame_hz(&dev) == 0.0);
 }
 
 int
 main(void)
 {
+    test_lcd_frame_rate();
     test_posting();
     test_turnaround();
     test_scanout();

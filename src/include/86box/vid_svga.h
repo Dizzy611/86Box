@@ -33,6 +33,7 @@
 #    define FLAG_EXT_AR 8192
 #    define FLAG_CHAIN2_LATCH 16384 /* Odd/even reads load latches from the decoded address. */
 #    define FLAG_NM_WIDE_READ 32768 /* NM2093 planar read lanes and latch selection. */
+#    define FLAG_CHAIN4_COMPARE 65536 /* Read mode 1 compares colours in packed chain-4 modes too. */
 struct monitor_t;
 
 typedef struct hwcursor_t {
