@@ -36,6 +36,11 @@ create_bitmap(int w, int h)
     return b;
 }
 
+void
+svga_recalctimings(UNUSED(svga_t *svga))
+{
+}
+
 uint8_t
 video_force_resize_get_monitor(monitor_t *m)
 {
@@ -121,6 +126,7 @@ test_nm2160_centring(void)
         dst.line[y] = pixels[y];
     xd.svga.priv = &xd;
     xd.panel_id  = 3;
+    xd.gr[0x20]  = 2;
     for (int i = 0; i < 3; i++) {
         xd.model = lines[i][0];
         neomagic_panel_copy(&xd.svga, &src, &dst, 0, 0, 640, lines[i][1], 800, 600);
@@ -129,9 +135,65 @@ test_nm2160_centring(void)
     }
 }
 
+static uint32_t
+word_remap(UNUSED(svga_t *svga), uint32_t addr)
+{
+    return addr << 1;
+}
+
+/* Expanded 80 column text: the background column comes from each cell's own attribute. */
+static void
+test_text_cells(void)
+{
+    static uint32_t   pixels[600][801], lines[400][640];
+    static uint8_t    vram[0x10000];
+    static bitmap_t   src, dst;
+    static neomagic_t xd;
+    svga_t           *s = &xd.svga;
+
+    for (int y = 0; y < 400; y++)
+        src.line[y] = lines[y];
+    for (int y = 0; y < 600; y++)
+        dst.line[y] = pixels[y];
+    s->priv              = &xd;
+    s->vram              = vram;
+    s->vram_display_mask = 0xffff;
+    s->remap_func        = word_remap;
+    s->rowoffset         = 40;
+    s->crtc[9]           = 15;
+    s->attrregs[0x10]    = 0x0c;
+    s->seqregs[1]        = 1;
+    for (int c = 0; c < 16; c++) {
+        s->egapal[c]  = c;
+        s->pallook[c] = 0x100 + c;
+    }
+    /* Row 1: 'B' on blue in column 2, DBh on green in column 3; the glyph line is FCh or FFh. */
+    vram[(80 + 2) * 8]     = 'B';
+    vram[(80 + 2) * 8 + 1] = 0x17;
+    vram[(80 + 3) * 8]     = 0xdb;
+    vram[(80 + 3) * 8 + 1] = 0x27;
+    for (int x = 0; x < 16; x++)
+        lines[20][16 + x] = (x == 6 || x == 7) ? 0x101 : 0x107;
+    xd.panel_id      = 3;
+    xd.panel_scaling = 1;
+    xd.gr[0x20]      = 2;
+
+    static const uint32_t b_xd[10]   = { 0x107, 0x107, 0x107, 0x107, 0x107, 0x107, 0x101, 0x101, 0x101, 0x101 };
+    static const uint32_t b_nm20[10] = { 0x107, 0x107, 0x107, 0x107, 0x107, 0x107, 0x107, 0x101, 0x101, 0x101 };
+    xd.model = NEOMAGIC_NM2160;
+    neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
+    for (int x = 0; x < 10; x++)
+        CHECK(pixels[30][20 + x] == b_xd[x] && pixels[30][30 + x] == 0x107);
+    xd.model = NEOMAGIC_NM2093;
+    neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
+    for (int x = 0; x < 10; x++)
+        CHECK(pixels[30][20 + x] == b_nm20[x] && pixels[30][30 + x] == (x < 9 ? 0x107 : 0x102));
+}
+
 int
 main(void)
 {
+    test_text_cells();
     test_nm2160_centring();
     for (int id = 0; id < 8; id++) {
         dstn_t *panel = neomagic_dstn_create(id);

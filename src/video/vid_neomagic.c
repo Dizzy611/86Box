@@ -305,6 +305,7 @@ typedef struct neomagic_t {
     uint8_t  cursor_regs[0x18];
     uint8_t  cr8e_bank[256];
     uint8_t  sr[0x20];
+    uint8_t  sr01; /* NM2160: SR01 as programmed; see neomagic_update_dots(). */
     uint8_t  nm2160_bm[NM2160_BM_LAST - NM2160_BM_FIRST + 1];
 } neomagic_t;
 
@@ -787,6 +788,35 @@ neomagic_gr_a1_tick(void *priv)
  * for whichever of them is on, so it goes blank when the LCD is off and no
  * monitor is attached to take the picture [E]. Power states (GR1A) also blank it.
  */
+/* The LCD is on and is the 380XD's 800x600 dual-scan panel, the one measured with the NM2160. */
+static int
+neomagic_xd_lcd(const neomagic_t *dev)
+{
+    return dev->model == NEOMAGIC_NM2160 && dev->panel_id == 3 && (dev->gr[0x20] & 0x02);
+}
+
+/*
+ * On that LCD text is drawn with 8 dots per character although the VBIOS programs
+ * SR01 = 00h, 9 dots [M: 380XD, mode 3]. Let the SVGA core see 8 dots and keep the
+ * programmed value for the guest. That GR06 bit 0 (text) decides is inferred.
+ */
+static void
+neomagic_update_dots(neomagic_t *dev)
+{
+    svga_t *svga = &dev->svga;
+
+    if (dev->model != NEOMAGIC_NM2160)
+        return;
+
+    const uint8_t sr01 = dev->sr01 | ((neomagic_xd_lcd(dev) && !(svga->gdcreg[6] & 1)) ? 1 : 0);
+
+    if (svga->seqregs[1] != sr01) {
+        svga->seqregs[1] = sr01;
+        svga->fullchange = svga->monitor->mon_changeframecount;
+        svga_recalctimings(svga);
+    }
+}
+
 static void
 neomagic_output_update(neomagic_t *dev)
 {
@@ -801,6 +831,7 @@ neomagic_output_update(neomagic_t *dev)
         dev->panel_tsc = 0;
     }
     svga->dpms = !!(dev->gr[0x1a] & 0x30) || off;
+    neomagic_update_dots(dev);
 }
 
 /*
@@ -1068,8 +1099,8 @@ neomagic_overlay_yuy2(const uint8_t *p, unsigned odd)
 /*
  * The NM2160 hands 5-bit components to the panel's 6-bit levels with a zero low
  * bit: full red and blue were on 63/64 of the time at 16 bpp and full green
- * always, against always for all three at 8 bpp [M: 380XD]. Only the ends of the
- * range were measured, and 15 bpp is inferred. The overlay is not affected.
+ * always, against always for all three at 8 bpp, and the levels between follow it
+ * (red and blue at 16 bpp, red at 15 bpp) [M: 380XD]. The overlay is not affected.
  */
 static uint32_t
 neomagic_conv_16to32(svga_t *svga, uint16_t color, uint8_t bpp)
@@ -1268,7 +1299,7 @@ neomagic_lcd_frame_hz(const neomagic_t *dev)
         return 0.0;
     if (dev->model == NEOMAGIC_NM2093)
         return NM2093_LCD_FRAME_HZ;
-    if (dev->model == NEOMAGIC_NM2160 && dev->panel_id == 3)
+    if (neomagic_xd_lcd(dev))
         return NM2160_LCD_FRAME_HZ;
     return 0.0;
 }
@@ -1321,7 +1352,7 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
         int ox = oversized ? 0 : (pw - src_w) / 2;
         int oy = oversized ? 0 : (ph - src_h) / 2;
         /* The 380XD shows 480 lines from panel row 56, but 400 lines from row 100 [M: 380XD]. */
-        if (!oversized && dev->model == NEOMAGIC_NM2160 && dev->panel_id == 3 && src_h == 480)
+        if (!oversized && neomagic_xd_lcd(dev) && src_h == 480)
             oy = 56;
         int cw = MIN(src_w, pw);
         int ch = MIN(src_h, ph);
@@ -1365,7 +1396,14 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
         int      cols     = src_w / 8;
         int      cell_h   = (svga->crtc[9] & 0x1f) + 1;
         int      blink    = (svga->attrregs[0x10] & 0x08) != 0;
-        uint32_t exp_line[160 * 9];
+        /*
+         * The 380XD keeps the character 8 panel pixels wide in a cell of 10. The two
+         * columns after it are background for letters and lit for DBh, so they are
+         * taken to repeat the last dot of the line drawing characters, as the ninth
+         * dot does [M: 380XD, mode 3; the range is inferred].
+         */
+        const int xd_cells = neomagic_xd_lcd(dev) && !(svga->seqregs[1] & 8) && cols * 10 == pw;
+        uint32_t  exp_line[160 * 9];
 
         for (int y = 0; y < ph; y++) {
             int src_y = (int) ((uint64_t) y * (uint64_t) src_h / (uint64_t) ph);
@@ -1373,20 +1411,28 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
             if (sy < 0 || sy >= 2048 || !src_buf->line[sy] || !dst_buf->line[y])
                 continue;
             int      text_row = (cell_h > 0) ? (src_y / cell_h) : 0;
-            uint32_t row_base = svga->memaddr_latch + (uint32_t) text_row * (uint32_t) svga->rowoffset;
+            uint32_t row_base = svga->memaddr_latch + (uint32_t) text_row * ((uint32_t) svga->rowoffset << 1);
 
             for (int c = 0; c < cols; c++) {
                 int       sx_base = x_start + c * 8;
-                uint32_t *e       = exp_line + c * 9;
+                uint32_t *e       = xd_cells ? dst_buf->line[y] + c * 10 : exp_line + c * 9;
                 for (int bit = 0; bit < 8; bit++) {
                     int sx = sx_base + bit;
                     e[bit] = (sx >= 0 && sx < 2048) ? src_buf->line[sy][sx] : 0;
                 }
-                uint32_t attr_addr = ((row_base + (uint32_t) c) << 1) + 1;
-                uint8_t  attr      = svga->vram[attr_addr & svga->vram_display_mask];
-                uint8_t  bg        = (attr >> 4) & (blink ? 0x07 : 0x0f);
-                e[8]               = svga->pallook[svga->egapal[bg]];
+                /* The cell as the text renderer finds it. */
+                uint32_t cell = svga->remap_func(svga, (row_base + (uint32_t) c) << 2) & svga->vram_display_mask;
+                uint8_t  attr = svga->vram[cell + 1];
+                uint8_t  bg   = (attr >> 4) & (blink ? 0x07 : 0x0f);
+                e[8]          = svga->pallook[svga->egapal[bg]];
+                if (xd_cells) {
+                    if ((svga->vram[cell] & 0xe0) == 0xc0 && (svga->attrregs[0x10] & 4))
+                        e[8] = e[7];
+                    e[9] = e[8];
+                }
             }
+            if (xd_cells)
+                continue;
             uint32_t *dst = dst_buf->line[y];
             for (int x = 0; x < pw; x++)
                 dst[x] = exp_line[xmap[x]];
@@ -3259,6 +3305,8 @@ neomagic_in(uint16_t addr, void *priv)
     if (addr == 0x3c8 && svga->dac_status == 3 && svga->dac_pos == 2)
         return (svga->dac_addr + 1) & 0xff;
 
+    if (addr == 0x3c5 && svga->seqaddr == 1 && dev->model == NEOMAGIC_NM2160)
+        return dev->sr01;
     if (addr == 0x3c5 && svga->seqaddr > 4)
         return (dev->sr_ext && svga->seqaddr >= 0x08 && svga->seqaddr <= 0x1f) ? dev->sr[svga->seqaddr] : 0x00;
     if (addr == 0x3c2) {
@@ -3413,6 +3461,8 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
      * SR08/09/0A/1C/1D for capture scaling [B][D]. They are kept as plain storage; their
      * reset values and effects (and SR05-07h) are not known.
      */
+    if (addr == 0x3c5 && svga->seqaddr == 1)
+        dev->sr01 = val;
     if (addr == 0x3c5 && svga->seqaddr > 4) {
         if (dev->sr_ext && svga->seqaddr >= 0x08 && svga->seqaddr <= 0x1f)
             dev->sr[svga->seqaddr] = val;
@@ -3554,6 +3604,7 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
         /* The fast path returns plain bytes, so read mode 1 cannot use it. */
         if (svga->readmode)
             svga->fast = 0;
+        neomagic_update_dots(dev);
     }
     if (addr == 0x3cf && svga->gdcaddr == 6 && !(dev->pci_command & PCI_COMMAND_MEM))
         mem_mapping_disable(&svga->mapping);
@@ -3772,10 +3823,12 @@ neomagic_reset(void *priv)
 {
     neomagic_t *dev  = priv;
     svga_t     *svga = &dev->svga;
+    uint8_t     sr01 = dev->sr01;
 
     timer_disable(&dev->blt_timer);
     memset((uint8_t *) dev + offsetof(neomagic_t, vram_write_deadline), 0,
            sizeof(*dev) - offsetof(neomagic_t, vram_write_deadline));
+    dev->sr01 = sr01;
     if (dev->dstn)
         dstn_reset(dev->dstn);
     dev->panel_tsc         = 0;
@@ -3846,6 +3899,7 @@ neomagic_reset(void *priv)
     neomagic_cursor_update(dev);
     neomagic_io(dev);
     neomagic_mapping(dev);
+    neomagic_update_dots(dev);
     svga_recalctimings(svga);
 }
 

@@ -2081,6 +2081,22 @@ test_group12_nm2160_reads(neomagic_t *nm20)
     s->vram[1] = 0x5a;
     CHECK(s->read(0xa0001, s) == 0x5a);
 
+    /* On the LCD, text has 8 dots per character; the guest still reads the 9 it programmed. */
+    gr_write(xd, 0x09, 0x26);
+    gr_write(xd, 0x06, 0x0e);
+    gr_write(xd, 0x20, 0x02);
+    seq_write(xd, 1, 0x00);
+    CHECK((s->seqregs[1] & 1) && neomagic_in(0x3c5, xd) == 0x00);
+    gr_write(xd, 0x20, 0x01); /* external monitor only */
+    CHECK(!(s->seqregs[1] & 1));
+    gr_write(xd, 0x20, 0x02);
+    CHECK(s->seqregs[1] & 1);
+    gr_write(xd, 0x06, 0x05); /* graphics */
+    CHECK(!(s->seqregs[1] & 1));
+    seq_write(xd, 1, 0x21);
+    CHECK(s->seqregs[1] == 0x21 && neomagic_in(0x3c5, xd) == 0x21);
+    seq_write(xd, 1, 0x01);
+
     /* On an expanded 640-pixel line the cursor stays 64 panel pixels wide at panel X. */
     uint32_t *line = mock_monitor.target_buffer->line[10];
     xd->gr[0x20]      = 0x02;

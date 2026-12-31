@@ -154,7 +154,9 @@ def sweep_vbe(request, bios_video, read_gr, write_gr, capture, report, lfb):
     request("step 200")
     shot, _ = capture("b5-text-return")
     report["b5"]["text_return"] = [shot["w"], shot["h"]]
-    assert (shot["w"], shot["h"]) == (720, 400), shot
+    # The 380XD's panel (type 3) shows text with 8 dots per character, whatever SR01 says.
+    xd_lcd = cr(0x2e) & 7 == 3 and read_gr(0x20) & 2
+    assert (shot["w"], shot["h"]) == (640 if xd_lcd else 720, 400), shot
     res = bios_video(0x4f06, cx=0)
     report["b5"]["4f06_in_text"] = f"{res[0]:04x}"
 
