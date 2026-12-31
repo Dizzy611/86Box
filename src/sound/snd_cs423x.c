@@ -48,6 +48,8 @@
 #define CRYSTAL_NOEEPROM 0x100
 #define CRYSTAL_TP380D       0x200 /* power-on mixer state measured on the ThinkPad 380D */
 #define TP380D_CHIP_ID       0xcb  /* C1/X25 on the 380D: CS4236B, revision C/D */
+#define CRYSTAL_TP380XD      0x400 /* power-on state measured on the ThinkPad 380XD */
+#define TP380XD_CHIP_ID      0xe8  /* C1 on the 380XD: CS4237B, revision E */
 
 enum {
     CRYSTAL_CS4232  = 0x32, /* no chip ID; dummy value */
@@ -149,6 +151,8 @@ typedef struct cs423x_t {
     uint8_t  type;
     uint8_t  ad1848_type;
     uint8_t  tp380d;
+    uint8_t  tp380xd;
+    uint8_t  chip_id;
     uint8_t  regs[8];
     uint8_t  indirect_regs[16];
     uint8_t  eeprom_data[2048];
@@ -163,12 +167,15 @@ typedef struct cs423x_t {
     uint8_t                 slam_ld;
     uint8_t                 slam_reg;
     isapnp_device_config_t *slam_config;
+    isapnp_device_config_t  ld_config[4];
 } cs423x_t;
 
 static void cs423x_slam_enable(cs423x_t *dev, uint8_t enable);
 static void cs423x_ctxswitch_write(uint16_t addr, UNUSED(uint8_t val), void *priv);
 static void cs423x_pnp_enable(cs423x_t *dev, uint8_t update_rom, uint8_t update_hwconfig);
 static void cs423x_pnp_config_changed(uint8_t ld, isapnp_device_config_t *config, void *priv);
+static void cs423x_config_store(cs423x_t *dev);
+static void cs423x_config_load(cs423x_t *dev);
 static void cs423x_reset(void *priv);
 
 static void
@@ -215,7 +222,7 @@ cs423x_read(uint16_t addr, void *priv)
 
         case 3: /* Control Indirect Access Register (CS4236B+) */
             /* Intel VS440FX BIOS tells CS4236 from CS4232 through the upper bits. Setting them is enough. */
-            if ((dev->type >= CRYSTAL_CS4236) && !dev->tp380d)
+            if ((dev->type >= CRYSTAL_CS4236) && !dev->tp380d && !dev->tp380xd)
                 ret |= 0xf0;
             break;
 
@@ -296,7 +303,7 @@ cs423x_write(uint16_t addr, uint8_t val, void *priv)
         case 3: /* Control Indirect Access Register (CS4236B+) */
             if (dev->type < CRYSTAL_CS4236) /* must be writable on CS4236 for the aforementioned VS440FX BIOS check */
                 return;
-            if (!dev->tp380d) /* the 380D's chip keeps all eight bits: it reads back 1Dh after the BIOS wrote it [M] */
+            if (!dev->tp380d && !dev->tp380xd) /* the 380D's chip keeps all eight bits: it reads back 1Dh after the BIOS wrote it [M] */
                 val &= 0x0f;
             break;
 
@@ -390,6 +397,16 @@ cs423x_write(uint16_t addr, uint8_t val, void *priv)
                             break;
 
                         case 0x57: /* Jump to ROM */
+                            break;
+
+                        case 0x33: /* Store Logical Device Configuration (undocumented) */
+                            if (dev->type >= CRYSTAL_CS4236B)
+                                cs423x_config_store(dev);
+                            break;
+
+                        case 0xcc: /* Load Logical Device Configuration (undocumented) */
+                            if (dev->type >= CRYSTAL_CS4236B)
+                                cs423x_config_load(dev);
                             break;
 
                         case 0xaa: /* Download RAM */
@@ -1015,6 +1032,9 @@ cs423x_pnp_config_changed(uint8_t ld, isapnp_device_config_t *config, void *priv
 {
     cs423x_t *dev = (cs423x_t *) priv;
 
+    if (ld < (sizeof(dev->ld_config) / sizeof(dev->ld_config[0])))
+        dev->ld_config[ld] = *config;
+
     switch (ld) {
         case 0: /* WSS, OPL3 and SBPro */
             if (dev->wss_base) {
@@ -1116,6 +1136,79 @@ cs423x_pnp_config_changed(uint8_t ld, isapnp_device_config_t *config, void *priv
     }
 }
 
+/* Control port commands 33h and CCh are not in the datasheets. [D] The Windows
+   95 driver (CWBAUDIX.VXD) sends 33h before a suspend and reads the logical
+   devices' resources from RAM 4000h-40FFh; if nothing there has changed, it
+   takes the command as failed and has no addresses to restore the codec with.
+   After the resume it writes the block back and sends CCh. The offsets are the
+   ones it reads; what else the firmware stores is not known. The block overlaps
+   the PnP resource data, which the driver puts back itself both times. */
+static const struct {
+    uint8_t ld;
+    uint8_t io[3];  /* low byte first */
+    uint8_t irq;
+    uint8_t dma[2];
+} cs423x_config_map[] = {
+    { 0, { 0x5d, 0x51, 0x5b }, 0x50, { 0x4a, 0x49 } }, /* WSS, OPL3 and SBPro */
+    { 1, { 0x53, 0x00, 0x00 }, 0x00, { 0x00, 0x00 } }, /* Game Port */
+    { 2, { 0x59, 0x00, 0x00 }, 0x4f, { 0x00, 0x00 } }, /* Control Registers */
+    { 3, { 0x57, 0x00, 0x00 }, 0x4e, { 0x00, 0x00 } }  /* MPU-401 */
+};
+
+static void
+cs423x_config_store(cs423x_t *dev)
+{
+    uint8_t *ram = &dev->ram_data[0x4000];
+
+    for (uint8_t i = 0; i < (sizeof(cs423x_config_map) / sizeof(cs423x_config_map[0])); i++) {
+        const isapnp_device_config_t *config = &dev->ld_config[cs423x_config_map[i].ld];
+
+        for (uint8_t j = 0; j < 3; j++) {
+            const uint8_t  offset = cs423x_config_map[i].io[j];
+            const uint16_t base   = config->activate ? config->io[j].base : ISAPNP_IO_DISABLED;
+
+            if (offset) {
+                ram[offset]     = base & 0xff;
+                ram[offset + 1] = base >> 8;
+            }
+        }
+        if (cs423x_config_map[i].irq)
+            ram[cs423x_config_map[i].irq] = config->activate ? config->irq[0].irq : ISAPNP_IRQ_DISABLED;
+        for (uint8_t j = 0; j < 2; j++) {
+            if (cs423x_config_map[i].dma[j])
+                ram[cs423x_config_map[i].dma[j]] = config->activate ? config->dma[j].dma : ISAPNP_DMA_DISABLED;
+        }
+    }
+}
+
+static void
+cs423x_config_load(cs423x_t *dev)
+{
+    const uint8_t *ram = &dev->ram_data[0x4000];
+
+    for (uint8_t i = 0; i < (sizeof(cs423x_config_map) / sizeof(cs423x_config_map[0])); i++) {
+        isapnp_device_config_t config = dev->ld_config[cs423x_config_map[i].ld];
+
+        config.activate = 0;
+        for (uint8_t j = 0; j < 3; j++) {
+            const uint8_t offset = cs423x_config_map[i].io[j];
+
+            if (offset) {
+                config.io[j].base = ram[offset] | (ram[offset + 1] << 8);
+                if (config.io[j].base != ISAPNP_IO_DISABLED)
+                    config.activate = 1;
+            }
+        }
+        if (cs423x_config_map[i].irq)
+            config.irq[0].irq = ram[cs423x_config_map[i].irq] & 0x0f;
+        for (uint8_t j = 0; j < 2; j++) {
+            if (cs423x_config_map[i].dma[j])
+                config.dma[j].dma = ram[cs423x_config_map[i].dma[j]] & 0x07;
+        }
+        cs423x_pnp_config_changed(cs423x_config_map[i].ld, &config, dev);
+    }
+}
+
 static void
 cs423x_load_defaults(cs423x_t *dev, uint8_t *dest)
 {
@@ -1192,7 +1285,7 @@ cs423x_reset(void *priv)
     memset(dev->regs, 0, sizeof(dev->regs));
     dev->regs[1] = 0x80;
     memset(dev->indirect_regs, 0, sizeof(dev->indirect_regs));
-    dev->indirect_regs[1] = dev->tp380d ? TP380D_CHIP_ID : dev->type;
+    dev->indirect_regs[1] = dev->chip_id;
     if (dev->type == CRYSTAL_CS4238B)
         dev->indirect_regs[2] = 0x20;
 
@@ -1202,8 +1295,9 @@ cs423x_reset(void *priv)
     /* The 380D's chip, read from a cold boot with D2 before any driver ran [M]: the
        DAC outputs are unmuted at 0 dB, the line/aux gains are not the 80h reset values,
        I9 has single-DMA set, and the SB Pro mixer is at 99h (voice, master, FM) and 11h
-       (CD, line). Written the way a guest would, so the levels follow. */
-    if (dev->tp380d) {
+       (CD, line). Written the way a guest would, so the levels follow. The 380XD's
+       CS4237B has the same values, at power-on and again after a hibernation [M]. */
+    if (dev->tp380d || dev->tp380xd) {
         static const uint8_t wss_init[][2] = {
             { 2, 0xe8 },
             { 3, 0xe8 },
@@ -1233,8 +1327,30 @@ cs423x_reset(void *priv)
            I18/I19 = 07h, I23 = F0h, I26 = 63h, control +1 = 84h (bit 2 follows the EEPROM
            data line, high when idle), control +3 = 00h. */
         dev->ad1848.regs[18] = dev->ad1848.regs[19] = 0x07;
-        dev->ad1848.line_reads_own                  = 1;
-        dev->ad1848.line_readback[0] = dev->ad1848.line_readback[1] = 0x07;
+        if (dev->tp380d) {
+            dev->ad1848.line_reads_own   = 1;
+            dev->ad1848.line_readback[0] = dev->ad1848.line_readback[1] = 0x07;
+        } else {
+            /* The 380XD's extended and indirect registers [M]. FM is remapped to
+               I18/I19 (X4 bit 2); X4 bit 4 follows the hardware configuration. */
+            static const uint8_t x_init[][2] = {
+                { 2, 0x5f },
+                { 3, 0x5f },
+                { 4, 0x04 },
+                { 5, 0x80 },
+                { 12, 0x18 },
+                { 13, 0x18 },
+                { 16, 0x80 },
+                { 17, 0x80 }
+            };
+
+            for (uint8_t i = 0; i < sizeof(x_init) / sizeof(x_init[0]); i++)
+                dev->ad1848.xregs[x_init[i][0]] = x_init[i][1];
+            ad1848_set_fm_volume(&dev->ad1848, 0, 0x07, 1);
+            ad1848_set_fm_volume(&dev->ad1848, 1, 0x07, 1);
+            dev->indirect_regs[2] = 0x02;
+            dev->indirect_regs[7] = 0x03;
+        }
         dev->ad1848.regs[23]                        = 0xf0;
         dev->ad1848.regs[26]                        = 0x63;
         dev->regs[1]                                = 0x84;
@@ -1262,8 +1378,10 @@ cs423x_init(const device_t *info)
     cs423x_t *dev = calloc(1, sizeof(cs423x_t));
 
     /* Initialize model-specific data. */
-    dev->type   = info->local & 0xff;
-    dev->tp380d = !!(info->local & CRYSTAL_TP380D);
+    dev->type    = info->local & 0xff;
+    dev->tp380d  = !!(info->local & CRYSTAL_TP380D);
+    dev->tp380xd = !!(info->local & CRYSTAL_TP380XD);
+    dev->chip_id = dev->tp380d ? TP380D_CHIP_ID : (dev->tp380xd ? TP380XD_CHIP_ID : dev->type);
     cs423x_log("CS423x: init(%02X)\n", dev->type);
     switch (dev->type) {
         case CRYSTAL_CS4232:
@@ -1277,7 +1395,7 @@ cs423x_init(const device_t *info)
             dev->ad1848_type = (dev->type >= CRYSTAL_CS4235) ? AD1848_TYPE_CS4235 : ((dev->type >= CRYSTAL_CS4236B) ? AD1848_TYPE_CS4236B : (dev->type >= CRYSTAL_CS4236) ? AD1848_TYPE_CS4236 : AD1848_TYPE_CS4232);
 
             /* Different Chip Version and ID values (N/A on CS4236), which shouldn't be reset by ad1848_init. */
-            dev->ad1848.xregs[25] = dev->tp380d ? TP380D_CHIP_ID : dev->type;
+            dev->ad1848.xregs[25] = dev->chip_id;
 
             /* Same EEPROM structure on CS4236+. CS4232 is different. */
             if (dev->type == CRYSTAL_CS4232)
@@ -1641,6 +1759,20 @@ const device_t cs4237b_onboard_device = {
     .close         = cs423x_close,
     .reset         = cs423x_reset,
     .available     = NULL,
+    .speed_changed = cs423x_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t cs4237b_tp380xd_device = {
+    .name          = "Crystal CS4237B (ThinkPad 380XD/380Z On-Board)",
+    .internal_name = "cs4237b_tp380xd",
+    .flags         = DEVICE_ISA16 | DEVICE_AUDIO_IN,
+    .local         = CRYSTAL_CS4237B | CRYSTAL_NOEEPROM | CRYSTAL_TP380XD,
+    .init          = cs423x_init,
+    .close         = cs423x_close,
+    .reset         = cs423x_reset,
+    .available     = cs423x_available,
     .speed_changed = cs423x_speed_changed,
     .force_redraw  = NULL,
     .config        = NULL
