@@ -188,6 +188,11 @@ test_text_cells(void)
     neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
     for (int x = 0; x < 10; x++)
         CHECK(pixels[30][20 + x] == b_nm20[x] && pixels[30][30 + x] == (x < 9 ? 0x107 : 0x102));
+    /* 40 columns: a plain expansion, no inserted columns. */
+    s->seqregs[1] = 9;
+    neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
+    for (int x = 0; x < 800; x++)
+        CHECK(pixels[30][x] == lines[20][x * 4 / 5]);
 }
 
 int

@@ -1698,6 +1698,84 @@ test_group9_nm2160(neomagic_t *nm20)
     CHECK(pci_read32(nm20, 0x14) == 0 && pci_read32(nm20, 0x18) == 0 && pci_read32(nm20, 0x2c) == 0);
 }
 
+static const uint32_t *
+overlay_line(svga_t *s, int width, int line)
+{
+    s->hdisp         = width; /* the GR writes recalculate timings */
+    s->x_add         = 0;
+    s->displine      = line;
+    s->overlay_latch = s->overlay;
+    memset(mock_monitor.target_buffer->line[line], 0x33, 64 * sizeof(uint32_t));
+    neomagic_overlay_draw(s, line);
+    return mock_monitor.target_buffer->line[line];
+}
+
+/* The overlay as measured on a 380XD (XDPAN): first line, fetch length, blending and brightness. */
+static void
+test_nm2160_overlay(neomagic_t *xd)
+{
+    static const uint16_t lines[3][2] = { { 0x001f, 0x001f }, { 0x0000, 0xf800 }, { 0x07e0, 0x07e0 } };
+    svga_t               *s           = &xd->svga;
+    const uint8_t         gr20        = xd->gr[0x20];
+    const uint32_t       *p;
+
+    memset(&s->vram[0x150000], 0xff, 0x400);
+    for (int y = 0; y < 3; y++)
+        for (int x = 0; x < 32; x++) {
+            s->vram[0x150000 + y * 256 + 2 * x]     = lines[y][x & 1];
+            s->vram[0x150000 + y * 256 + 2 * x + 1] = lines[y][x & 1] >> 8;
+        }
+    gr_write(xd, 0x20, 0x02);
+    static const uint8_t regs[][2] = { { 0xb1, 0 }, { 0xb2, 0 }, { 0xb3, 63 }, { 0xb4, 0 }, { 0xb5, 10 }, { 0xb6, 41 }, { 0xb7, 0x0a }, { 0xb8, 0x80 }, { 0xb9, 0 }, { 0xba, 0 }, { 0xbb, 128 }, { 0xbc, 0 }, { 0xc0, 0x10 }, { 0xc1, 0 }, { 0xc2, 0x10 }, { 0xc3, 0 }, { 0xc4, 0 }, { 0xb0, NM_OVERLAY_ENABLE | NM_OVERLAY_RGB } };
+    for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++)
+        gr_write(xd, regs[i][0], regs[i][1]);
+
+    /* The first source line shows at 640 pixels, the second at 800; without the LCD always the first. */
+    CHECK(overlay_line(s, 640, 10)[0] == 0x0000ffu);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0 && p[1] == 0xff0000u && p[7] == 0xff0000u);
+    CHECK(p[9] == 0 && p[63] == 0); /* GRbc = 0: eight pixels */
+    gr_write(xd, 0xbc, 1);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[9] == 0xff0000u && p[15] == 0xff0000u && p[17] == 0);
+    CHECK(overlay_line(s, 800, 11)[0] == 0x00ff00u);
+    gr_write(xd, 0x20, 0x01);
+    CHECK(overlay_line(s, 800, 10)[0] == 0x0000ffu);
+    gr_write(xd, 0x20, 0x02);
+
+    /* GRc4 is signed and moves red only. */
+    gr_write(xd, 0xc4, 0x18);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0x180000u && p[1] == 0xff0000u && overlay_line(s, 800, 11)[0] == 0x18ff00u);
+    gr_write(xd, 0xc4, 0x80);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0 && p[1] == 0x7f0000u);
+    gr_write(xd, 0xc4, 0);
+
+    /* Bit 7 changes nothing; a step of 2000h acts as zero; 3:2 blends in eighths: 5/8, then 2/8 away. */
+    gr_write(xd, 0xb0, NM_OVERLAY_ENABLE | NM_OVERLAY_RGB | NM_OVERLAY_RGB555);
+    CHECK(overlay_line(s, 800, 10)[1] == 0xff0000u);
+    gr_write(xd, 0xc0, 0x20);
+    CHECK(overlay_line(s, 800, 11)[20] == 0x00ff00u && overlay_line(s, 800, 10)[21] == 0);
+    gr_write(xd, 0xc0, 0x0a);
+    gr_write(xd, 0xc1, 0xab);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0 && p[1] == (uint32_t) (255 * 5 / 8) << 16 && p[2] == (uint32_t) (255 * 6 / 8) << 16);
+
+    /* YUY2: GRc4 goes to Y, clamped before the conversion (black 16 and yellow 210/16/146 at 40h). */
+    static const uint8_t yuy2[8] = { 16, 128, 16, 128, 210, 16, 210, 146 };
+    memcpy(&s->vram[0x150100], yuy2, sizeof(yuy2));
+    gr_write(xd, 0xc0, 0x10);
+    gr_write(xd, 0xc1, 0x00);
+    gr_write(xd, 0xc4, 0x40);
+    gr_write(xd, 0xb0, NM_OVERLAY_ENABLE);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0x4b4b4bu && (p[2] & 0xffff00u) == 0xffff00u && (p[2] & 0xff) == 0x34);
+    gr_write(xd, 0xb0, 0);
+    gr_write(xd, 0xc4, 0);
+    gr_write(xd, 0x20, gr20);
+}
+
 /* -------- Group 10 (B4): NM2160 2 MiB addressing via CPU, banking, scanout, cursor, overlay, blitter --------
  * The NM2093 limit at 0x120000 must not apply. Above 2 MiB the addresses fold [M: 380XD]. */
 static void
@@ -1878,6 +1956,7 @@ test_group10_nm2160_addressing(void)
     neomagic_overlay_draw(s, 10);
     CHECK(mock_monitor.target_buffer->line[10][0] == 0x22222222u);
     gr_write(xd, 0xb0, 0x00);
+    test_nm2160_overlay(xd);
 
     /* Blitter (NM2093 command format): fills at 0x11fffe, 0x120000 (rejected on the NM2093) and
      * 0x1ffffe are performed; 0x200000 folds to 0 by the decode mask [I]. */
