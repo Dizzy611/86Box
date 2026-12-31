@@ -1699,8 +1699,7 @@ test_group9_nm2160(neomagic_t *nm20)
 }
 
 /* -------- Group 10 (B4): NM2160 2 MiB addressing via CPU, banking, scanout, cursor, overlay, blitter --------
- * The NM2093 limit at 0x120000 must not apply. Above 2 MiB the model folds addresses with the
- * 21-bit decode mask, as the NM2093 does; wrap versus holes on the NM2160 is not measured [I]. */
+ * The NM2093 limit at 0x120000 must not apply. Above 2 MiB the addresses fold [M: 380XD]. */
 static void
 render_row_check(svga_t *s, uint32_t row, uint32_t stride, int bpp24, const uint8_t *src, uint32_t width)
 {
@@ -1751,7 +1750,7 @@ test_group10_nm2160_addressing(void)
     CHECK(neomagic_read_linear(0x120000, s) == 0x33 && s->vram[0x120000] == 0x33);
     CHECK(neomagic_read_linear(0x1fffff, s) == 0x44 && s->vram[0x1fffff] == 0x44);
     CHECK(s->changedvram[0x11f] == 2 && s->changedvram[0x120] == 2 && s->changedvram[0x1ff] == 2);
-    CHECK(neomagic_read_linear(0x200000, s) == 0x11);            /* folds [I] */
+    CHECK(neomagic_read_linear(0x200000, s) == 0x11);            /* folds [M] */
     CHECK(neomagic_read_linear(0x3fffff, s) == 0x44);
     neomagic_write_linear(0x200001, 0x5a, s);
     CHECK(s->vram[0x000001] == 0x5a);
@@ -1900,6 +1899,118 @@ test_group10_nm2160_addressing(void)
     neomagic_close(xd);
 }
 
+/* -------- Group 11: values read from an NM2160 on a ThinkPad 380XD (XDVID probe) -------- */
+static void
+test_group11_nm2160_measured(neomagic_t *nm20)
+{
+    static const uint8_t cr_reset[][2] = { { 0x1a, 0x44 }, { 0x1b, 0x01 }, { 0x1c, 0x03 }, { 0x2b, 0x01 }, { 0x85, 0x01 } };
+    static const uint8_t gr_reset[][2] = { { 0x41, 0x08 }, { 0xa3, 0x20 }, { 0xa4, 0x0a }, { 0xbf, 0x01 } };
+
+    static uint32_t dac6to8[256];
+    for (unsigned c = 0; c < 256; c++)
+        dac6to8[c] = ((c & 0x3f) << 2) | ((c & 0x3f) >> 4);
+    video_6to8 = dac6to8;
+
+    mock_cfg_panel = 3;
+    neomagic_t *xd = neomagic_init(&neomagic_nm2160_onboard_device);
+    CHECK(xd != NULL);
+    svga_t *s = &xd->svga;
+    setup_card_basic(xd, 1);
+    neomagic_pci_write(0, 0x16, 1, 0x20, xd); /* BAR1 0x49200000 */
+    neomagic_pci_write(0, 0x04, 1, 0x07, xd);
+    gr_write(xd, 0x11, 0xc0);
+
+    for (unsigned i = 0; i < sizeof(cr_reset) / 2; i++) {
+        neomagic_out(0x3d4, cr_reset[i][0], xd);
+        CHECK(neomagic_in(0x3d5, xd) == cr_reset[i][1]);
+    }
+    for (unsigned i = 0; i < sizeof(gr_reset) / 2; i++)
+        CHECK(gr_read(xd, gr_reset[i][0]) == gr_reset[i][1]);
+    xd->monitor = 0;
+    neomagic_out(0x3d4, 0x25, xd);
+    CHECK(neomagic_in(0x3d5, xd) == 0x60);
+    neomagic_out(0x3d4, 0x69, xd);
+    neomagic_out(0x3d5, 0x3d, xd);
+    CHECK(neomagic_in(0x3d5, xd) == 0x1d);
+    gr_write(xd, 0xbe, 0x5f);
+    gr_write(xd, 0xe0, 0x55);
+    CHECK(gr_read(xd, 0xbe) == 0x00 && gr_read(xd, 0xe0) == 0x00);
+
+    /* Registers without a known function read zero, not FFh. */
+    CHECK(neomagic_mmio_readl(xd->mmio_base + 0x28, xd) == 0 && neomagic_mmio_readl(xd->mmio_base + 0x34, xd) == 0);
+    CHECK(neomagic_mmio_readl(xd->mmio_base + 0x08, xd) == 0 && neomagic_mmio_readl(xd->mmio_base + 0x11c, xd) == 0);
+
+    /* GR44-47 are MMIO 04h-07h, both ways. */
+    mmio_writel_off(xd, NM_BLT_CONTROL, 0x600c0d08u);
+    CHECK(gr_read(xd, 0x44) == 0x08 && gr_read(xd, 0x45) == 0x0d && gr_read(xd, 0x46) == 0x0c && gr_read(xd, 0x47) == 0x60);
+    gr_write(xd, 0x44, 0x40);
+    gr_write(xd, 0x45, 0x0e);
+    gr_write(xd, 0x46, 0x06);
+    gr_write(xd, 0x47, 0x70);
+    CHECK(neomagic_mmio_readl(xd->mmio_base + NM_BLT_CONTROL, xd) == 0x70060e40u);
+
+    /* The palette registers read zero while the palette address source is on. */
+    (void) neomagic_in(0x3da, xd);
+    neomagic_out(0x3c0, 0x03, xd);
+    neomagic_out(0x3c0, 0x2a, xd);
+    neomagic_out(0x3c0, 0x03, xd);
+    CHECK(neomagic_in(0x3c1, xd) == 0x2a);
+    (void) neomagic_in(0x3da, xd);
+    neomagic_out(0x3c0, 0x23, xd);
+    CHECK(neomagic_in(0x3c1, xd) == 0x00);
+    (void) neomagic_in(0x3da, xd);
+
+    /* The 2 MiB repeat through the window, byte-swapped in the second and third 4 MiB. */
+    neomagic_writel_linear(0x48000100, 0x11223344u, s);
+    CHECK(neomagic_readl_linear(0x48200100, s) == 0x11223344u);
+    CHECK(neomagic_readl_linear(0x48400100, s) == 0x22114433u);
+    CHECK(neomagic_readl_linear(0x48800100, s) == 0x44332211u);
+    CHECK(neomagic_readl_linear(0x48e00100, s) == 0x11223344u);
+    CHECK(neomagic_readw_linear(0x48400100, s) == 0x4433 && neomagic_read_linear(0x48800100, s) == 0x11);
+    neomagic_writel_linear(0x48200200, 0x99aabbccu, s);
+    CHECK(neomagic_readl_linear(0x48000200, s) == 0x99aabbccu);
+    neomagic_writel_linear(0x48800200, 0x01020304u, s);
+    CHECK(neomagic_readl_linear(0x48000200, s) == 0x04030201u && neomagic_readl_linear(0x48800200, s) == 0x01020304u);
+    neomagic_writel_linear(0x48000100, 0x11223344u, &nm20->svga); /* not on the NM2093 */
+    CHECK(neomagic_readl_linear(0x48400100, &nm20->svga) == 0x11223344u);
+
+    /* 8 bpp monochrome sources alternate the two low colour bytes by address. */
+    s->vram[0x1dd800] = 0xa5;
+    s->vram[0x1dd801] = 0xa5;
+    mmio_writel_off(xd, NM_BLT_FG, 0x5aa55aa5u);
+    mmio_writel_off(xd, NM_BLT_BG, 0xc33cc33cu);
+    mmio_writel_off(xd, NM_BLT_PITCH, 0x03200008u);
+    mmio_writel_off(xd, NM_BLT_BITOFF, 0);
+    mmio_writel_off(xd, NM_BLT_SRC, 0x1dd800u);
+    static const uint8_t mono[8] = { 0xa5, 0xc3, 0xa5, 0xc3, 0x3c, 0x5a, 0x3c, 0x5a };
+    for (unsigned form = 0; form < 2; form++) {
+        const uint32_t dst = 0x10000 + form * 0x1000;
+        mmio_writel_off(xd, NM_BLT_CONTROL, form ? 0x600c0d60u : 0x600c0d40u);
+        mmio_writel_off(xd, NM_BLT_DST, dst);
+        mmio_writel_off(xd, NM_BLT_EXTENT, 0x00010008u);
+        CHECK(!memcmp(&s->vram[dst], mono, 8));
+    }
+    /* So does the 8Bh coordinate fill: x = 17, y = 240 at 800 pixels. */
+    mmio_writel_off(xd, NM_BLT_CONTROL, 0x8b0c0d08u);
+    mmio_writel_off(xd, NM_BLT_DST, (240u << 16) | 17u);
+    mmio_writel_off(xd, NM_BLT_EXTENT, 0x00010003u);
+    CHECK(s->vram[240 * 800 + 17] == 0x5a && s->vram[240 * 800 + 18] == 0xa5 && s->vram[240 * 800 + 19] == 0x5a);
+
+    /* The DAC is 8 bits wide at 24 bpp only; its entries keep the upper bits. */
+    gr_write(xd, 0x90, 0x14);
+    neomagic_out(0x3c8, 0x40, xd);
+    neomagic_out(0x3c9, 0xc1, xd);
+    neomagic_out(0x3c9, 0x40, xd);
+    neomagic_out(0x3c9, 0xff, xd);
+    neomagic_out(0x3c7, 0x40, xd);
+    CHECK(neomagic_in(0x3c9, xd) == 0xc1 && neomagic_in(0x3c9, xd) == 0x40 && neomagic_in(0x3c9, xd) == 0xff);
+    gr_write(xd, 0x90, 0x13);
+    neomagic_out(0x3c7, 0x40, xd);
+    CHECK(neomagic_in(0x3c9, xd) == 0x30 && neomagic_in(0x3c9, xd) == 0x10 && neomagic_in(0x3c9, xd) == 0x3f);
+
+    neomagic_close(xd);
+}
+
 int
 main(void)
 {
@@ -1925,6 +2036,7 @@ main(void)
     test_group8_b5_registers_and_device(nm22, nm20);
     test_group9_nm2160(nm20);
     test_group10_nm2160_addressing();
+    test_group11_nm2160_measured(nm20);
 
     neomagic_close(nm20);
     neomagic_close(nm22);

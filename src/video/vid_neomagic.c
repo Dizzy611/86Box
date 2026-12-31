@@ -662,14 +662,33 @@ neomagic_vram_write_timing(svga_t *svga, uint32_t addr, unsigned int width, int 
     return drain + cost - base_cost;
 }
 
+/*
+ * The NM2160 repeats its 2 MiB through the 16 MiB window, with the bytes swapped
+ * within each word in the second 4 MiB and within each dword in the third.
+ * Measured with dword reads at 2, 4, 8 and 14 MiB and a write at 2 MiB [M: 380XD];
+ * swapped writes and narrower accesses are inferred. The result is XORed with the
+ * byte address.
+ */
+static uint32_t
+neomagic_linear_swap(const svga_t *svga, uint32_t addr, int linear)
+{
+    static const uint8_t swap[4] = { 0, 1, 3, 0 };
+
+    if (!linear || !svga->fast || ((const neomagic_t *) svga->priv)->model != NEOMAGIC_NM2160)
+        return 0;
+    return swap[(addr >> 22) & 3];
+}
+
 static uint32_t
 neomagic_vram_read_straddle(svga_t *svga, uint32_t addr, unsigned int width, int linear)
 {
+    const uint32_t swap = neomagic_linear_swap(svga, addr, linear);
     uint32_t val = 0;
 
-    cycles -= (width == 4) ? video_timing_get(&svga->timing)->read_l : video_timing_get(&svga->timing)->read_w;
+    cycles -= (width == 4) ? video_timing_get(&svga->timing)->read_l : (width == 2) ? video_timing_get(&svga->timing)->read_w
+                                                                                    : video_timing_get(&svga->timing)->read_b;
     for (unsigned int i = 0; i < width; i++) {
-        uint32_t a    = addr + i;
+        uint32_t a    = (addr + i) ^ swap;
         uint8_t  byte = 0xff;
 
         if (!linear)
@@ -687,9 +706,12 @@ neomagic_vram_read_straddle(svga_t *svga, uint32_t addr, unsigned int width, int
 static void
 neomagic_vram_write_straddle(svga_t *svga, uint32_t addr, uint32_t val, unsigned int width, int linear)
 {
-    cycles -= (width == 4) ? video_timing_get(&svga->timing)->write_l : video_timing_get(&svga->timing)->write_w;
+    const uint32_t swap = neomagic_linear_swap(svga, addr, linear);
+
+    cycles -= (width == 4) ? video_timing_get(&svga->timing)->write_l : (width == 2) ? video_timing_get(&svga->timing)->write_w
+                                                                                     : video_timing_get(&svga->timing)->write_b;
     for (unsigned int i = 0; i < width; i++) {
-        uint32_t a = addr + i;
+        uint32_t a = (addr + i) ^ swap;
 
         if (!linear)
             a = svga_decode_addr(svga, a, 1);
@@ -710,7 +732,8 @@ neomagic_vram_write_straddle(svga_t *svga, uint32_t addr, uint32_t val, unsigned
         svga_t *svga = priv;                                                       \
                                                                                    \
         neomagic_vram_read_timing(priv, addr, width, linear);                        \
-        if ((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u)  \
+        if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
+            || neomagic_linear_swap(svga, addr, linear))                           \
             return (type) neomagic_vram_read_straddle(svga, addr, width, linear);  \
         return svga_read##size##suffix(addr, priv);                                 \
     }                                                                              \
@@ -721,7 +744,8 @@ neomagic_vram_write_straddle(svga_t *svga, uint32_t addr, uint32_t val, unsigned
         const int base_cost = video_timing_get(&svga->timing)->write_##lane;         \
                                                                                    \
         cycles -= neomagic_vram_write_timing(svga, addr, width, linear, base_cost);  \
-        if ((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) { \
+        if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
+            || neomagic_linear_swap(svga, addr, linear)) {                         \
             neomagic_vram_write_straddle(svga, addr, val, width, linear);          \
             return;                                                                \
         }                                                                          \
@@ -1616,6 +1640,8 @@ neomagic_blt_pattern(neomagic_t *dev, uint32_t pitch, uint32_t bytes)
                 if (keyed && !set)
                     continue;
                 source = set ? dev->blt_fg : dev->blt_bg;
+                if (bytes == 1 && dev->model == NEOMAGIC_NM2160) /* As in a fill [M: 380XD]. */
+                    source >>= (pixel & 1) * 8;
             } else {
                 uint32_t texel = dev->blt_src + (pattern * 8 + column) * bytes;
                 source         = svga->vram[texel];
@@ -1831,6 +1857,9 @@ neomagic_blt(neomagic_t *dev)
                 if (bytes == 2)
                     destination |= (uint32_t) svga->vram[offset + 1] << 8;
                 uint32_t source    = (bits & (0x80 >> (bit & 7))) ? dev->blt_fg : dev->blt_bg;
+                /* The two low colour bytes alternate by address, as in a fill [M: 380XD]. Not measured on an NM2093. */
+                if (bytes == 1 && dev->model == NEOMAGIC_NM2160)
+                    source >>= (offset & 1) * 8;
                 uint32_t result    = neomagic_rop((control & NM_BLT_ROP_MASK) >> 16, source, destination);
                 svga->vram[offset] = result;
                 if (bytes == 2)
@@ -1936,7 +1965,7 @@ neomagic_blt(neomagic_t *dev)
             uint32_t src_col = reverse_x ? src_x - col : src_x + col;
             uint32_t offset  = (linear_fill || windows_ddraw_copy) ? dst_line + col * step : (dst_row * pitch + dst_col) * bytes;
             uint32_t value   = dev->blt_fg;
-            if (coordinate_fill && bytes == 1)
+            if ((coordinate_fill || (solid_fill && dev->model == NEOMAGIC_NM2160)) && bytes == 1)
                 value >>= (dst_col & 1) * 8;
             if (copy) {
                 value = 0;
@@ -2704,6 +2733,15 @@ neomagic_mmio_read(uint32_t addr, void *priv)
         return 0;
     if (reg)
         return *reg >> ((offset & 3) * 8);
+    if (dev->model == NEOMAGIC_NM2160) {
+        /* The rest of 00h-37h and 100h-11Fh reads zero after a mode set [M: 380XD]; that the
+           colour key and the pitch read back once written is inferred. */
+        if (offset >= NM_BLT_KEY && offset < NM_BLT_KEY + 2)
+            return dev->blt_key_writes >> ((offset - NM_BLT_KEY) * 8);
+        if (offset >= NM_BLT_PITCH && offset < NM_BLT_PITCH + 4)
+            return dev->blt_pitch_writes >> ((offset - NM_BLT_PITCH) * 8);
+        return 0;
+    }
     return 0xff;
 }
 
@@ -3100,6 +3138,38 @@ neomagic_recalctimings(svga_t *svga)
         neomagic_update_scanout_timing(dev, svga, dot_freq);
 }
 
+/*
+ * The NM2160's DAC takes 8-bit components at 24 bpp and 6-bit ones otherwise, over one 8-bit
+ * store: entries loaded at 24 bpp read back shifted right by two in a 16 bpp mode [M: 380XD].
+ * The VBIOS changes GR90 and GR2C bit 2 together; that GR90 selects the width is inferred.
+ */
+static void
+neomagic_dac_width(neomagic_t *dev)
+{
+    svga_t   *svga = &dev->svga;
+    const int type = (dev->model == NEOMAGIC_NM2160 && (dev->gr[0x90] & 7) == 4) ? RAMDAC_8BIT : RAMDAC_6BIT;
+
+    if (type == svga->ramdac_type)
+        return;
+    for (int c = 0; c < 256; c++) {
+        rgb_t *rgb = &svga->vgapal[c];
+        if (type == RAMDAC_8BIT) {
+            rgb->r = (rgb->r & 0x3f) << 2;
+            rgb->g = (rgb->g & 0x3f) << 2;
+            rgb->b = (rgb->b & 0x3f) << 2;
+        } else {
+            rgb->r >>= 2;
+            rgb->g >>= 2;
+            rgb->b >>= 2;
+        }
+    }
+    svga_set_ramdac_type(svga, type);
+    if (type == RAMDAC_6BIT) {
+        for (int c = 0; c < 256; c++)
+            svga->pallook[c] = makecol32(video_6to8[svga->vgapal[c].r], video_6to8[svga->vgapal[c].g], video_6to8[svga->vgapal[c].b]);
+    }
+}
+
 static uint8_t
 neomagic_in(uint16_t addr, void *priv)
 {
@@ -3126,11 +3196,15 @@ neomagic_in(uint16_t addr, void *priv)
          */
         const uint8_t value = svga_in(addr, svga) & ~0x10;
         const rgb_t  *rgb   = &svga->vgapal[0];
+        const int     level = NM2093_SENSE_LEVEL << ((svga->ramdac_type == RAMDAC_8BIT) ? 2 : 0);
 
-        if (dev->monitor && rgb->r < NM2093_SENSE_LEVEL && rgb->g < NM2093_SENSE_LEVEL && rgb->b < NM2093_SENSE_LEVEL)
+        if (dev->monitor && rgb->r < level && rgb->g < level && rgb->b < level)
             return value | 0x10;
         return value;
     }
+    /* With the palette address source on, the palette registers read zero [M: 380XD]. */
+    if (addr == 0x3c1 && dev->model == NEOMAGIC_NM2160 && svga->attr_palette_enable && svga->attraddr < 0x10)
+        return 0x00;
     if (addr == 0x3cf && svga->gdcaddr >= 9) {
         uint8_t index = svga->gdcaddr;
         uint8_t value;
@@ -3157,6 +3231,11 @@ neomagic_in(uint16_t addr, void *priv)
                         value |= NM_DDC_SCL_IN;
                     if (i2c_gpio_get_sda(dev->i2c))
                         value |= NM_DDC_SDA_IN;
+                    break;
+                case 0xbe:
+                case 0xe0:
+                    /* The 380XD VBIOS writes 5Fh and 55h; the laptop reads zero [M]. */
+                    value = (dev->model == NEOMAGIC_NM2160) ? 0x00 : dev->gr[index];
                     break;
                 default:
                     value = dev->gr[index];
@@ -3196,6 +3275,9 @@ neomagic_in(uint16_t addr, void *priv)
                          */
                         if (dev->model == NEOMAGIC_NM2200 || dev->model == NEOMAGIC_NM2160)
                             cr25 = (cr25 & ~0x20) | (dev->monitor ? 0x00 : 0x20);
+                        /* An NM2160 read 60h with no monitor; the meaning of bit 6 is not known [M: 380XD]. */
+                        if (dev->model == NEOMAGIC_NM2160)
+                            cr25 |= 0x40;
                         return cr25;
                     }
                 case 0x2e:
@@ -3215,6 +3297,11 @@ neomagic_in(uint16_t addr, void *priv)
                      */
                     if (dev->model == NEOMAGIC_NM2093 && !(dev->gr[0x18] & 0x08))
                         return (svga->crtc[0x27] & ~0x02) | (dev->monitor ? 0x00 : 0x02);
+                    break;
+                case 0x69:
+                    /* The 380XD VBIOS writes 3Dh; the laptop reads 1Dh [M]. */
+                    if (dev->model == NEOMAGIC_NM2160)
+                        return svga->crtc[0x69] & ~0x20;
                     break;
                 case 0x8f:
                     /* NM2200 indirect scratchpad bank selected by CR8E (60020.bin 0x5141) [B]. */
@@ -3265,6 +3352,8 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
             if (index == 0x10 && ((dev->gr[index] ^ val) & 0x30))
                 neomagic_end_stream(dev);
             dev->gr[index] = val;
+            if (index == 0x90)
+                neomagic_dac_width(dev);
             switch (index) {
                 case 0x0e:
                 case 0x0f:
@@ -3636,6 +3725,18 @@ neomagic_reset(void *priv)
             dev->gr[0x86]          = 0x7f;
             dev->gr[0x88]          = dev->default_cursor_addr >> 8;
             dev->gr[0x89]          = 0x0e;
+            /*
+             * Read from a 380XD after POST, whose BIOS does not write them [M]. CR1B is the
+             * chip revision to the drivers [D]; the meaning of the others is not known.
+             */
+            svga->crtc[0x1b] = 0x01;
+            svga->crtc[0x1c] = 0x03;
+            svga->crtc[0x2b] = 0x01;
+            svga->crtc[0x85] = 0x01;
+            dev->gr[0x41]    = 0x08;
+            dev->gr[0xa3]    = 0x20;
+            dev->gr[0xa4]    = 0x0a;
+            dev->gr[0xbf]    = 0x01;
             break;
         case NEOMAGIC_NM2200:
             dev->pci_subsys_vendor = 0x10c8;
@@ -3662,6 +3763,7 @@ neomagic_reset(void *priv)
     svga->read_bank = svga->write_bank = 0;
     svga->overlay.ena                  = 0;
     svga->dpms                         = 0;
+    neomagic_dac_width(dev);
     neomagic_ddc_update(dev);
     neomagic_cursor_update(dev);
     neomagic_io(dev);
@@ -3722,7 +3824,7 @@ neomagic_init_model(neomagic_t *dev, const device_t *info)
              * BAR1 is 2 MiB: the drivers use its first MiB for registers and the second as the host
              * data port, and the MMX board's BIOS places it on a 2 MiB boundary (49200000h) [D][B].
              * The 16 MiB BAR0 and 1 MiB BAR2 are the smallest sizes that fit the drivers and the
-             * gaps both 380XD BIOSes leave [I]. How VRAM repeats inside BAR0 is not measured.
+             * gaps both 380XD BIOSes leave [I]. VRAM repeats inside BAR0 (neomagic_linear_swap) [M].
              */
             dev->vram_size           = 0x200000;
             dev->vram_alloc          = 0x200000;
@@ -3735,9 +3837,9 @@ neomagic_init_model(neomagic_t *dev, const device_t *info)
             dev->mmio2_size          = 0x100000;
             dev->cursor_mmio_base    = NM_CURSOR_CONTROL; /* MMIO+100h, as the NM2093 [D]. */
             dev->pci_device_id       = 0x0004;
-            dev->pci_revision        = 0x01;  /* [I] unmeasured. */
+            dev->pci_revision        = 0x01;  /* [M: 380XD] */
             dev->pci_command_mask    = 0x07;  /* The drivers program bus-master registers [D]. */
-            dev->chip_id             = 0x44;  /* [S] X.Org; drivers take chip 4 from CR1A & 9Fh [D]. */
+            dev->chip_id             = 0x44;  /* [M: 380XD]; drivers take chip 4 from CR1A & 9Fh [D]. */
             dev->default_cursor_addr = 0x0c7f; /* ((7Fh << 4) | 0Ch) << 10 = 1FF000h [B][D]. */
             dev->log_prefix          = "NM2160";
             dev->three_bars          = 1;
