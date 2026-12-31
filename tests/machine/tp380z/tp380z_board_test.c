@@ -180,6 +180,17 @@ acpi_gpe_event(int source)
         gpi_events++;
 }
 
+static int lid_level = -1;
+static void (*lid_set)(void *priv, int closed);
+static void *lid_priv;
+void acpi_set_lid_level(int level) { lid_level = level; }
+void
+machine_set_lid(void (*set)(void *priv, int closed), void *priv)
+{
+    lid_set  = set;
+    lid_priv = priv;
+}
+
 void pclog_ex(const char *fmt, va_list ap) { (void) fmt; (void) ap; }
 void warning(const char *fmt, ...) { (void) fmt; }
 void fatal(const char *fmt, ...) { (void) fmt; abort(); }
@@ -723,6 +734,15 @@ test_tp380xd_mmx(void)
     io_wb(0x15ef, 0x01, io_priv);
     check_bank(2, "380XD MMX: E065 selector 1 maps bank 40000h");
     CHECK(ec_ports, "380XD MMX: EC at 62h/66h");
+
+    /* The lid: 36h bit 2 [M] and the PIIX4's LID input, low when closed [B]. */
+    CHECK(lid_set != NULL && lid_level == 1 && ec_read(0x36) == 0x34, "380XD MMX: lid open at power-on");
+    lid_set(lid_priv, 1);
+    CHECK(lid_level == 0 && ec_read(0x36) == 0x30, "380XD MMX: closed lid");
+    tp380z_asic_device.reset(io_priv);
+    CHECK(ec_read(0x36) == 0x30, "380XD MMX: the lid stays closed over a reset");
+    lid_set(lid_priv, 0);
+    CHECK(lid_level == 1 && ec_read(0x36) == 0x34, "380XD MMX: lid opened");
 
     /* The battery window as the 380XD read it on AC with no main pack [M]. */
     {

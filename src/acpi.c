@@ -323,6 +323,8 @@ acpi_raise_smi(void *priv, int do_smi)
     }
 }
 
+static void acpi_lid_update(acpi_t *dev);
+
 /* The enabled events that assert SMI# instead of SCI, chiefly while
    SCI_EN is clear (legacy mode):
    - PIIX4: PWRBTN_STS, and THRM_STS, GPI_STS and LID_STS ("The SMI# or SCI is
@@ -1663,6 +1665,7 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
         case 0x0d:
             /* GPSTS - General Purpose Status Register (IO) */
             dev->regs.gpsts &= ~((val << shift16) & 0x0f81);
+            acpi_lid_update(dev);
             acpi_update_irq(dev);
             break;
         case 0x0e:
@@ -1721,7 +1724,13 @@ acpi_reg_write_intel(int size, uint16_t addr, uint8_t val, void *priv)
             /* GLBCTL - Global Control Register (IO) */
             /* BIOS_RLS (bit 1) always reads 0 (PIIX4 7.2.13, p. 145 / PDF 145). */
             old_glb          = dev->regs.glbctl;
+            smi_old          = acpi_smi_level(dev);
             dev->regs.glbctl = ((dev->regs.glbctl & ~(0xff << shift32)) | (val << shift32)) & 0x0701ff05;
+            if (dev->lid && ((old_glb ^ dev->regs.glbctl) & 0x02000000)) {
+                acpi_lid_update(dev);
+                acpi_update_irq(dev);
+                acpi_smi_edge(dev, smi_old);
+            }
             if ((dev->regs.glben & 0x0100) && ((old_glb ^ dev->regs.glbctl) & 0x0400ff00))
                 acpi_gstby_load(dev);
             /* Check if there's anything still pending and re-assert SMI# if it is. */
@@ -3003,6 +3012,39 @@ acpi_set_usb_sts_w1c(acpi_t *dev, int w1c)
     dev->usb_sts_w1c = w1c;
 }
 
+/* LID_STS follows the level, not the edge: it is set for as long as the input
+   is at the level LID_POL selects, 1 = low, 0 = high (PIIX4 7.2.5 and 7.2.13,
+   p. 139 and 145). The ThinkPad 380XD BIOS finds the lid's state that way: it
+   clears the bit and looks whether it is back. The 16 ms debounce is not
+   modelled. */
+static void
+acpi_lid_update(acpi_t *dev)
+{
+    if (dev->lid && ((dev->lid == 1) == !!(dev->regs.glbctl & 0x02000000)))
+        dev->regs.gpsts |= 0x0800;
+}
+
+void
+acpi_set_lid_level(int level)
+{
+    acpi_t *dev = acpi_active;
+
+    if ((dev == NULL) || (dev->vendor != VEN_INTEL))
+        return;
+
+    const int old = acpi_smi_level(dev);
+
+    dev->lid = level ? 2 : 1;
+    acpi_lid_update(dev);
+    if (dev->sleeping) {
+        if (acpi_wake_source(dev))
+            dev->wake_pending = 1;
+        return;
+    }
+    acpi_update_irq(dev);
+    acpi_smi_edge(dev, old);
+}
+
 void
 acpi_set_gpireg2_default(acpi_t *dev, uint8_t gpireg2_default)
 {
@@ -3593,6 +3635,7 @@ acpi_reset(void *priv)
     dev->wake_pending = 0;
     dev->pwrbtn_held  = 0;
 
+    acpi_lid_update(dev);
     acpi_update_irq(dev);
     dev->irq_state = 0;
 

@@ -116,6 +116,7 @@ typedef struct tp380z_ec_t {
     uint8_t    eeprom[256];
     int        dirty;
     int        xd_mmx; /* Use the values read from the 380XD MMX unit. */
+    int        lid_closed;
     uint8_t    events[16];
     uint8_t    event_count;
     char       path[1024];
@@ -738,7 +739,26 @@ tp380xd_mmx_ec_reset(tp380z_ec_t *ec)
     ec->regs[0xed] = 0x00;
     memcpy(&ec->regs[0xf0], "EWET05WW", 8);
     memcpy(&ec->regs[0xf8], "16:09:32", 8);
-    ec->regs[0x36] = 0x34;
+    ec->regs[0x36] = ec->lid_closed ? 0x30 : 0x34;
+}
+
+/* The 380XD MMX board's lid switch. [B] ICET18WW ignores the controller's lid
+   events (2Ah and 2Bh on the 380Z); it enables the PIIX4's LID input instead
+   and takes a low level as closed. [M] The controller clears 36h bit 2 too
+   while the lid is closed. */
+static void
+tp380xd_mmx_lid(void *priv, int closed)
+{
+    tp380z_ec_t *ec = (tp380z_ec_t *) priv;
+
+    ec->lid_closed = closed;
+    if (closed)
+        ec->regs[0x36] &= ~0x04;
+    else
+        ec->regs[0x36] |= 0x04;
+    acpi_set_lid_level(!closed);
+    if (!closed && acpi_sleeping)
+        runctl_resume(RUN_PAUSE_SLEEP);
 }
 
 static void
@@ -755,7 +775,8 @@ tp380z_asic_reset(void *priv)
     dev->ec.event_count = 0;
     memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
-       BIOS turns the LCD off when it is clear. A closed lid is not modelled. */
+       BIOS turns the LCD off when it is clear. Only the 380XD MMX board's lid
+       can be closed. */
     dev->ec.regs[0x36] = 0x04;
     /* [B] E000:0D59 (POST error 192) clears CMOS 63h bit 3, polls EC[35] bit 2
        up to 64K times, then needs EC[34] bit 4 set and EC[35] bit 4 clear.
@@ -1024,6 +1045,8 @@ machine_at_tp380xd_mmx_init(const machine_t *model)
     tp380z_asic_t *asic = tp380xd_add_asic(model);
     asic->ec.xd_mmx     = 1;
     tp380xd_mmx_ec_reset(&asic->ec);
+    machine_set_lid(tp380xd_mmx_lid, &asic->ec);
+    acpi_set_lid_level(1);
     /* [M] Controller, keyboard ID (AB 84) and stick of the MMX unit. */
     kbc_at_set_tp380xd(1);
     keyboard_at_set_id(0x84);

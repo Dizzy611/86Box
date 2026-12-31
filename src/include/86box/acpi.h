@@ -160,7 +160,8 @@ typedef struct acpi_t {
     acpi_regs_t regs;
     uint8_t     gpireg2_default;
     uint8_t     irq_state;
-    uint8_t     pad[2];
+    uint8_t     lid; /* PIIX4 LID input: 0 = not connected, 1 = low, 2 = high */
+    uint8_t     pad;
     uint8_t     gporeg_default[4];
     uint8_t     suspend_types[8];
     uint16_t    io_base;
@@ -283,6 +284,9 @@ extern void    acpi_set_mirq_is_level(acpi_t *dev, int mirq_is_level);
    PIIX4's LEGACY_USB_STS. */
 extern void    acpi_set_usb_sts_w1c(acpi_t *dev, int w1c);
 extern void    acpi_set_gpireg2_default(acpi_t *dev, uint8_t gpireg2_default);
+/* Drives the LID input of the machine's PIIX4 to a level. A machine that
+   never calls it has no lid: LID_STS then stays clear. */
+extern void    acpi_set_lid_level(int level);
 extern void    acpi_set_nvr(acpi_t *dev, nvr_t *nvr);
 extern void    acpi_set_trap_update(acpi_t *dev, void (*update)(void *priv), void *priv);
 extern void    acpi_set_sci_hook(acpi_t *dev, void (*hook)(void *priv, int set), void *priv);

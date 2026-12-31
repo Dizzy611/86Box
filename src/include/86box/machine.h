@@ -456,6 +456,10 @@ extern void            machine_init(void);
 extern void            machine_set_power_button(int type, void (*press)(void *priv), void *priv);
 extern int             machine_power_button_type(void);
 extern void            machine_power_button_press(void);
+/* A laptop's lid switch, registered like the power button. machine_lid_set()
+   returns 0 when the machine has none; call it on the CPU thread. */
+extern void            machine_set_lid(void (*set)(void *priv, int closed), void *priv);
+extern int             machine_lid_set(int closed);
 #ifdef EMU_DEVICE_H
 extern const device_t *machine_get_kbc_device(int m);
 extern const device_t *machine_get_kbd_device(int m);

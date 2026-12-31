@@ -2830,6 +2830,12 @@ handle_request(char *line)
         /* Wake a guest from an ACPI sleeping state, as the user's Resume does. */
         runctl_resume(RUN_PAUSE_SLEEP);
         respond_ok_time();
+    } else if (!strcmp(argv[0], "lid") && (argc == 2) && (!strcmp(argv[1], "open") || !strcmp(argv[1], "close"))) {
+        /* lid open|close: a laptop's lid switch, also while the guest sleeps. */
+        if (machine_lid_set(!strcmp(argv[1], "close")))
+            respond_ok_time();
+        else
+            respond_error("this machine has no lid");
     } else if (!strcmp(argv[0], "ff") && (argc <= 2)) {
         /* ff [on|off]: fast forward, as the menu's; with no argument, what
            it is. */
