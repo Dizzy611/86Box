@@ -978,6 +978,25 @@ write_cmd(atkbc_t *dev, uint8_t val)
     dev->status = (dev->status & ~STAT_SYSFLAG) | (val & STAT_SYSFLAG);
 }
 
+/* For an embedded controller that shares the keyboard controller's command
+   byte: the same byte commands 20h and 60h access. */
+uint8_t
+kbc_at_get_command_byte(void *priv)
+{
+    const atkbc_t *dev = (atkbc_t *) priv;
+
+    return dev->mem[0x20];
+}
+
+void
+kbc_at_set_command_byte(void *priv, uint8_t val)
+{
+    atkbc_t *dev = (atkbc_t *) priv;
+
+    dev->mem[0x20] = val;
+    write_cmd(dev, val);
+}
+
 static void
 pulse_output(atkbc_t *dev, uint8_t mask)
 {

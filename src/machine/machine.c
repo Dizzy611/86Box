@@ -48,6 +48,8 @@ int machine;
 static int   power_button_type = -1;
 static void (*power_button_press)(void *priv);
 static void *power_button_priv;
+static void (*lid_set)(void *priv, int closed);
+static void *lid_priv;
 
 // int AT, PCI;
 
@@ -90,6 +92,22 @@ machine_power_button_press(void)
         power_button_press(power_button_priv);
 }
 
+void
+machine_set_lid(void (*set)(void *priv, int closed), void *priv)
+{
+    lid_set  = set;
+    lid_priv = set ? priv : NULL;
+}
+
+int
+machine_lid_set(int closed)
+{
+    if (lid_set == NULL)
+        return 0;
+    lid_set(lid_priv, closed);
+    return 1;
+}
+
 static int
 machine_init_ex(int m)
 {
@@ -98,6 +116,7 @@ machine_init_ex(int m)
     is_pcjr = !!machine_has_bus(machine, MACHINE_BUS_SIDECAR);
 
     machine_set_power_button(-1, NULL, NULL);
+    machine_set_lid(NULL, NULL);
 
     if (!bios_only) {
         machine_log("Initializing as \"%s\"\n", machine_getname(machine));

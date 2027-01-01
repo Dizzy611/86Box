@@ -20,8 +20,9 @@
  *          The EC at 62h/66h handles RAM access and SMBus byte data
  *          for expansion memory and the board EEPROM, and pulses SCI
  *          (PIIX4E GPI1#) after each byte it consumes and for each queued
- *          event. The only event source is the Fn key, which the optional
- *          Win key stand-in provides. Unmodelled ASIC
+ *          event. The event sources are the lid switch and the Fn key with
+ *          F1 to F12, which the optional Win key stand-in provides.
+ *          Unmodelled ASIC
  *          ports 15E8h-15EBh return FFh. The SCIO reset inputs are unread:
  *          register 04h starts at a provisional 08h.
  *
@@ -58,6 +59,7 @@
 #include <86box/mouse.h>
 #include <86box/pci.h>
 #include <86box/plat.h>
+#include <86box/runctl.h>
 #include <86box/plat_unused.h>
 #include "cpu.h"
 #include <86box/machine.h>
@@ -92,8 +94,12 @@ tp380z_log(const char *fmt, ...)
 #define EC_CMD           0x08
 #define EC_SCI_EVT       0x20
 
-#define EC_QUEUE_LEN     16
-#define TP380Z_EV_FN     0x39 /* The DSDT has no _Q39; only the BIOS asks for it. */
+#define EC_QUEUE_LEN        16
+#define TP380Z_EV_FN        0x39 /* The DSDT has no _Q39; only the BIOS asks for it. */
+#define TP380Z_EV_FN_F(n)   (0x0f + (n))
+#define TP380Z_EV_UNBLANK   0x2f
+#define TP380Z_EV_LID_OPEN  0x2a
+#define TP380Z_EV_LID_CLOSE 0x2b
 
 enum {
     EC_IDLE,
@@ -120,6 +126,7 @@ typedef struct tp380z_ec_t {
     uint8_t    tail;
     uint8_t    queue[EC_QUEUE_LEN];
     int        fn_keys; /* Machine option: the Win keys stand in for Fn. */
+    int        lid_closed;
     uint8_t    regs[256];
     uint8_t    eeprom[256];
     int        dirty;
@@ -422,45 +429,88 @@ tp380z_ec_event(tp380z_ec_t *ec, uint8_t code)
 
 /* The keyboard code calls this from the UI thread; the timer hands the press
    to the emulation thread. Timers keep running while the guest sleeps. */
-static atomic_int tp380z_fn_pressed;
+#define TP380Z_KEY_FN      0x0001
+#define TP380Z_KEY_FN_F(n) (1 << (n))
+#define TP380Z_KEY_OTHER   0x2000
+
+static atomic_int tp380z_keys;
 
 static int
 tp380z_fn_key(int key)
 {
-    /* 0 is the Win key itself. Fn combinations are not modelled, and
-       ordinary keys are the keyboard controller's. */
-    if (key)
+    /* 0 is the Win key itself, 1 to 12 are Win+F1 to F12 and -1 is any other
+       key, which also goes to the keyboard controller as usual. */
+    if (key < 0) {
+        atomic_fetch_or(&tp380z_keys, TP380Z_KEY_OTHER);
         return 0;
-
-    atomic_store(&tp380z_fn_pressed, 1);
+    }
+    if (key > 12)
+        return 0;
+    atomic_fetch_or(&tp380z_keys, key ? TP380Z_KEY_FN_F(key) : TP380Z_KEY_FN);
 
     /* A press that wakes the machine is not also a Win tap. */
-    return acpi_sleeping;
+    return !key && acpi_sleeping;
 }
 
 static void
 tp380z_fn_poll(void *priv)
 {
-    tp380z_ec_t *ec = priv;
+    tp380z_ec_t *ec   = priv;
+    const int    keys = atomic_exchange(&tp380z_keys, 0);
 
-    if (atomic_exchange(&tp380z_fn_pressed, 0))
+    if (keys & TP380Z_KEY_FN)
         tp380z_ec_event(ec, TP380Z_EV_FN);
+    /* [B] IGHT05WW's keyboard scan (496E, 9130) posts 0Fh plus the key's
+       place in the table at 48B8. The DSDT answers 11h-13h, 16h, 17h and 1Bh,
+       which fits F1 to F12 in order. */
+    for (int n = 1; n <= 12; n++)
+        if (keys & TP380Z_KEY_FN_F(n))
+            tp380z_ec_event(ec, TP380Z_EV_FN_F(n));
+    /* [I] Fn+F3 blanks the screen and the BIOS then sets 3Ah bit 0. Event 2Fh
+       brings the picture back; a 380XD does so on the next key [M]. */
+    if ((keys & TP380Z_KEY_OTHER) && (ec->regs[0x3a] & 0x01))
+        tp380z_ec_event(ec, TP380Z_EV_UNBLANK);
     timer_on_auto(&ec->fn_timer, 10000.0);
 }
 
+/* [B] The table at IGHT05WW 4408 turns a change of EC[36h] bit 2, the DSDT's
+   HPLD, into event 2Ah (open) or 2Bh (closed). */
+static void
+tp380z_lid(void *priv, int closed)
+{
+    tp380z_ec_t *ec = priv;
+
+    if (ec->lid_closed == closed)
+        return;
+    ec->lid_closed = closed;
+    if (closed)
+        ec->regs[0x36] &= ~0x04;
+    else
+        ec->regs[0x36] |= 0x04;
+    tp380z_ec_event(ec, closed ? TP380Z_EV_LID_CLOSE : TP380Z_EV_LID_OPEN);
+    if (!closed && acpi_sleeping)
+        runctl_resume(RUN_PAUSE_SLEEP);
+}
+
 /* IGHT05WW 88DA and 8922 access RAM at FA7C + offset. Writes below
-   E0h also schedule register-specific work via the table at 7F9E. */
+   E0h also schedule register-specific work via the table at 7F9E.
+   [B] 0Ah is no RAM but the keyboard controller's command byte: 88EE reads it
+   through 263C, and a write takes the path of KBC command 60h (2642, 1F6C).
+   The BIOS disables the keyboard and the stick with it around a suspend and
+   puts the saved byte back afterwards. */
 static void
 tp380z_ec_register(tp380z_ec_t *ec, int write)
 {
     const uint8_t addr = ec->addr;
 
     if (!write) {
-        if (addr == 0x0a || addr == 0x4e) {
+        void *kbc = (addr == 0x0a) ? device_get_priv(&kbc_at_device) : NULL;
+
+        if (addr == 0x4e) {
             tp380z_log("TP380Z EC: unmodelled special read %02X\n", addr);
             return;
         }
-        ec->output = ec->regs[addr];
+        ec->output = (kbc != NULL) ? kbc_at_get_command_byte(kbc) : ec->regs[addr];
         ec->status |= EC_OBF;
         tp380z_log("TP380Z EC: RAM %02X -> %02X\n", addr, ec->output);
         return;
@@ -471,7 +521,14 @@ tp380z_ec_register(tp380z_ec_t *ec, int write)
         return;
     }
 
-    if (addr == 0x49) {
+    if (addr == 0x0a) {
+        void *kbc = device_get_priv(&kbc_at_device);
+
+        ec->regs[addr] = ec->input;
+        if (kbc != NULL)
+            kbc_at_set_command_byte(kbc, ec->input);
+        tp380z_log("TP380Z EC: KBC command byte <- %02X\n", ec->input);
+    } else if (addr == 0x49) {
         /* 856A merges the new mask with the previous one. */
         ec->regs[addr] |= ec->input;
     } else {
@@ -681,10 +738,10 @@ tp380z_asic_reset(void *priv)
     dev->ec.tail    = 0;
     memset(dev->ec.regs, 0, sizeof(dev->ec.regs));
     /* EC 36h bit 2 is HPLD in the DSDT, which _LID returns. The video
-       BIOS turns the LCD off when it is clear. A closed lid is not modelled.
+       BIOS turns the LCD off when it is clear.
        A 380Z on AC with the lid open reads 34h: bit 4 is the DSDT's HPAC, the
        AC adapter; bit 5 is unidentified. Running on battery is not modelled. */
-    dev->ec.regs[0x36] = 0x34;
+    dev->ec.regs[0x36] = dev->ec.lid_closed ? 0x30 : 0x34;
     /* [B] E000:0D59 (POST error 192) clears CMOS 63h bit 3, polls EC[35] bit 2
        up to 64K times, then needs EC[34] bit 4 set and EC[35] bit 4 clear.
        H8 9C76..9CC0 sets FAB0 (EC[34]) bit 4 and FAB1 (EC[35]) bit 2 after a
@@ -882,8 +939,9 @@ machine_at_tp380z_init(const machine_t *model)
     device_context(model->device);
     asic->ec.fn_keys = machine_get_config_int("fn_keys");
     device_context_restore();
+    machine_set_lid(tp380z_lid, &asic->ec);
     if (asic->ec.fn_keys) {
-        atomic_store(&tp380z_fn_pressed, 0);
+        atomic_store(&tp380z_keys, 0);
         keyboard_fn_handler = tp380z_fn_key;
         timer_on_auto(&asic->ec.fn_timer, 10000.0);
     }

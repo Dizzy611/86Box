@@ -39,6 +39,7 @@
 #include <86box/chipset.h>
 #include <86box/pci.h>
 #include <86box/plat_unused.h>
+#include <86box/runctl.h>
 #include "cpu.h"
 #include <86box/machine.h>
 #include <86box/acpi.h>
@@ -139,6 +140,17 @@ mouse_ps2_trackpoint_firmware(uint8_t id)
 {
     tp_fw = id;
 }
+
+static uint8_t kbc_command_byte = 0x57;
+const device_t kbc_at_device    = { .name = "KBC stub" };
+void *device_get_priv(const device_t *dev) { return (dev == &kbc_at_device) ? &kbc_command_byte : NULL; }
+uint8_t kbc_at_get_command_byte(void *priv) { return *(uint8_t *) priv; }
+void kbc_at_set_command_byte(void *priv, uint8_t val) { *(uint8_t *) priv = val; }
+
+static int resumes = 0;
+void runctl_resume(run_pause_t reason) { (void) reason; resumes++; }
+
+void machine_set_lid(void (*set)(void *priv, int closed), void *priv) { (void) set; (void) priv; }
 
 void
 acpi_gpe_event(int source)
@@ -463,9 +475,34 @@ test_ec_events(void)
     CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "codes 0 and 80h are not events");
 
     /* The Win key stand-in. */
-    CHECK(tp380z_fn_key(-1) == 0 && tp380z_fn_key(4) == 0, "only the Win key is Fn");
+    CHECK(tp380z_fn_key(-1) == 0, "other keys are not Fn");
     tp380z_fn_poll(ec);
     CHECK(!(ec_rb(0x66, ec_priv) & 0x20), "no event without a press");
+    for (int n = 1; n <= 12; n++) {
+        (void) tp380z_fn_key(n);
+        tp380z_fn_poll(ec);
+        CHECK(ec_query() == 0x0f + n, "Win+F1 to F12 send Fn+F1 to F12");
+    }
+    ec_write(0x12, 0xf7);
+    (void) tp380z_fn_key(4);
+    tp380z_fn_poll(ec);
+    CHECK(ec_query() == 0, "a masked hotkey sends nothing");
+    ec_write(0x12, 0xff);
+    ec_write(0x3a, 0x01);
+    (void) tp380z_fn_key(-1);
+    tp380z_fn_poll(ec);
+    CHECK(ec_query() == 0x2f, "a key restores a screen blanked with Fn+F3");
+    ec_write(0x3a, 0x00);
+
+    /* The lid: EC 36h bit 2 and events 2Ah and 2Bh. */
+    tp380z_lid(ec, 1);
+    CHECK(ec_read(0x36) == 0x30 && ec_query() == 0x2b, "closed lid");
+    tp380z_lid(ec, 1);
+    CHECK(ec_query() == 0, "no event without a change");
+    acpi_sleeping = 1;
+    tp380z_lid(ec, 0);
+    acpi_sleeping = 0;
+    CHECK(ec_read(0x36) == 0x34 && ec_query() == 0x2a && resumes == 1, "opened lid resumes");
     CHECK(tp380z_fn_key(0) == 0, "awake, the Win tap still reaches the guest");
     tp380z_fn_poll(ec);
     CHECK(ec_query() == TP380Z_EV_FN, "a press sends Fn");
@@ -476,7 +513,10 @@ test_ec_events(void)
     tp380z_fn_poll(ec);
 
     tp380z_ec_event(ec, TP380Z_EV_FN);
+    tp380z_lid(ec, 1);
     tp380z_asic_reset(io_priv);
+    CHECK(ec_read(0x36) == 0x30, "the lid stays closed over a reset");
+    tp380z_lid(ec, 0);
     CHECK(ec_rb(0x66, ec_priv) == 0 && !ec->event && (ec->head == ec->tail), "reset drops events");
     CHECK(ec_query() == 0, "nothing left to query");
 }
@@ -502,6 +542,12 @@ test_ec(void)
     ec_complete();
     CHECK(ec_read(0x50) == 0 && ec_read(0x51) == 0x90, "empty socket NACK");
     CHECK(ec_read(0x54) == 0xaa, "NACK preserves data");
+    /* IGHT05WW 263C/2642: 0Ah is the keyboard controller's command byte. */
+    CHECK(ec_read(0x0a) == 0x57, "EC 0A reads the KBC command byte");
+    ec_write(0x0a, 0x34);
+    CHECK(kbc_command_byte == 0x34, "EC 0A writes the KBC command byte");
+    kbc_command_byte = 0x57;
+    CHECK(ec_read(0x0a) == 0x57, "EC 0A follows the KBC");
     /* IGHT05WW 85D0: a write to RAM 29h is a command the EC clears when done,
        whatever the value; the SMM suspend handler polls it until it reads 0. */
     for (uint8_t cmd = 0; cmd < 3; cmd++) {
