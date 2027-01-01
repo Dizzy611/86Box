@@ -112,7 +112,7 @@ word_remap(UNUSED(svga_t *svga), uint32_t addr)
     return addr << 1;
 }
 
-/* Expanded 80 column text: the background column comes from each cell's own attribute. */
+/* Expanded 8-dot text: the background column comes from each cell's own attribute. */
 static void
 test_text_cells(void)
 {
@@ -145,6 +145,9 @@ test_text_cells(void)
     vram[(80 + 3) * 8 + 1] = 0x27;
     for (int x = 0; x < 16; x++)
         lines[20][16 + x] = (x == 6 || x == 7) ? 0x101 : 0x107;
+    /* The same two cells in 40 columns. */
+    for (int x = 0; x < 32; x++)
+        lines[20][32 + x] = (x >= 12 && x < 16) ? 0x101 : 0x107;
     dev.panel_scaling = 1;
     dev.gr[0x20]      = 2;
 
@@ -154,11 +157,11 @@ test_text_cells(void)
         neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
         for (int x = 0; x < 10; x++)
             CHECK(pixels[30][20 + x] == (x < 7 ? 0x107 : 0x101) && pixels[30][30 + x] == (x < 9 ? 0x107 : 0x102));
-        /* 40 columns: a plain expansion, no inserted columns. */
+        /* 40 columns: the same cells with every dot doubled, the background dot too. */
         s->seqregs[1] = 9;
         neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
-        for (int x = 0; x < 800; x++)
-            CHECK(pixels[30][x] == lines[20][x * 4 / 5]);
+        for (int x = 0; x < 20; x++)
+            CHECK(pixels[30][40 + x] == (x < 14 ? 0x107 : 0x101) && pixels[30][60 + x] == (x < 18 ? 0x107 : 0x102));
     }
 }
 
