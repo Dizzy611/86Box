@@ -384,6 +384,7 @@ extern const device_t cs4236b_device;
 extern const device_t cs4236b_onboard_device;
 extern const device_t cs4237b_device;
 extern const device_t cs4237b_onboard_device;
+extern const device_t cs4237b_tp380xd_device;
 extern const device_t cs4238b_device;
 
 /* ESS Technology */
