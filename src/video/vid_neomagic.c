@@ -13,6 +13,7 @@
  *
  *          Copyright 2026 Dizzy O'Malley-Morrison.
  */
+#include <math.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -260,6 +261,19 @@ typedef struct neomagic_t {
     int      linear_write_l_fp;
     int      paced_read_fp;
     int      idle_read_fp;
+    /* NM2160 memory time and frame, see neomagic_2160_update_timing(). */
+    double   frame_rate[4];
+    double   frame_read_wait[4];
+    double   frame_line_cycles;
+    int      frame_lines;
+    int      frame_blank;
+    int      frame_top;
+    int      frame_active;
+    uint64_t frame_retrace;
+    uint64_t frame_region_end;
+    int      frame_region;
+    uint64_t vram_last_access;
+    uint64_t transfer_due;
     int      turnaround_fp;
     uint32_t blt_control;
     uint32_t blt_mode;
@@ -445,8 +459,305 @@ neomagic_read_service(const neomagic_t *dev, uint64_t now, unsigned int width)
 }
 
 /*
- * The posted-write model the NM2160 and NM2200 keep until those chips have been
- * measured [I] (the ThinkPad 380XD and 380Z). It is the earlier fit to the 380D's
+ * NM2160 timing, measured on a ThinkPad 380XD at 233 MHz (ainotes/380xd/f4-timing.md) [M: 380XD].
+ *
+ * The panel refresh takes a fixed share of the display memory's time outside the panel's 28 blank
+ * lines, and the picture a share proportional to the bytes it fetches per line, so memory work runs
+ * at one of four rates: blank lines, rows without picture, picture rows, and rows with overlay. The
+ * overlay share comes from one window. Without the LCD the panel's share is left out [I].
+ */
+enum {
+    NM_FRAME_BLANK = 0,
+    NM_FRAME_BORDER,
+    NM_FRAME_PICTURE,
+    NM_FRAME_OVERLAY
+};
+
+#define NM2160_LCD_FRAME_HZ     80.81 /* 2,887,478 CPU clocks at 233.33 MHz in every mode [M: 380XD]. */
+#define NM2093_LCD_VBLANK_LINES 28    /* Both chips. */
+
+#define NM2160_PANEL_SHARE       0.254
+#define NM2160_OVERLAY_SHARE     0.145
+#define NM2160_DRAM_BYTES_PER_NS 0.310
+/* How long a load waits for the display, in ns. */
+#define NM2160_READ_WAIT_PANEL   76.0
+#define NM2160_READ_WAIT_BYTE    1.14 /* per byte fetched each microsecond */
+#define NM2160_READ_WAIT_24BPP   57.0
+#define NM2160_READ_WAIT_OVERLAY 197.0
+
+static double
+neomagic_cycles_per_ns(void)
+{
+    return cpuclock / 1.0e9;
+}
+
+/* The position in the frame in lines, counted from the start of vertical blanking. */
+static double
+neomagic_2160_line(const neomagic_t *dev, uint64_t now)
+{
+    const svga_t *svga = &dev->svga;
+
+    if (dev->gr[0x20] & 0x02) {
+        /* The retrace pulse starts 0.8 lines into the blanking. */
+        const double since = now > dev->frame_retrace ? (double) (now - dev->frame_retrace) : 0.0;
+        return fmod(since / dev->frame_line_cycles + 0.8, dev->frame_lines);
+    }
+    return (double) ((svga->vc + svga->vtotal - svga->dispend) % svga->vtotal);
+}
+
+/* The part of the frame that contains a line, and the line where it ends. */
+static int
+neomagic_2160_region(const neomagic_t *dev, double line, double *end)
+{
+    const svga_t *svga  = &dev->svga;
+    const int     first = dev->frame_blank + dev->frame_top;
+    const int     last  = first + dev->frame_active;
+
+    if (line < dev->frame_blank) {
+        *end = dev->frame_blank;
+        return NM_FRAME_BLANK;
+    }
+    if (line < first) {
+        *end = first;
+        return NM_FRAME_BORDER;
+    }
+    if (line >= last) {
+        *end = dev->frame_lines;
+        return NM_FRAME_BORDER;
+    }
+    *end = last;
+    if (svga->overlay.ena) {
+        const int top    = first + svga->overlay.y;
+        const int bottom = top + svga->overlay.cur_ysize;
+
+        if (line < top)
+            *end = MIN(top, last);
+        else if (line < bottom) {
+            *end = MIN(bottom, last);
+            return NM_FRAME_OVERLAY;
+        }
+    }
+    return NM_FRAME_PICTURE;
+}
+
+/* The same for the present moment, kept until that part of the frame ends. */
+static int
+neomagic_2160_region_now(neomagic_t *dev, uint64_t now)
+{
+    if (dev->frame_line_cycles <= 0.0)
+        return NM_FRAME_BLANK;
+    if (now >= dev->frame_region_end) {
+        const double line = neomagic_2160_line(dev, now);
+        double       end;
+
+        dev->frame_region     = neomagic_2160_region(dev, line, &end);
+        dev->frame_region_end = now + 1;
+        if (dev->gr[0x20] & 0x02)
+            dev->frame_region_end += (uint64_t) ((end - line) * dev->frame_line_cycles);
+    }
+    return dev->frame_region;
+}
+
+/* When work that starts at a given time ends: first a fixed time, then memory time at the rate the frame leaves. */
+static uint64_t
+neomagic_2160_work_end(const neomagic_t *dev, uint64_t start, double fixed_ns, double memory_ns)
+{
+    const double scale = neomagic_cycles_per_ns();
+    double       spent = fixed_ns * scale;
+    double       work  = memory_ns * scale;
+
+    if (dev->frame_line_cycles <= 0.0)
+        return start + (uint64_t) (spent + work + 0.5);
+
+    double line = fmod(neomagic_2160_line(dev, cpu_bus_timestamp()) + ((double) (start - cpu_bus_timestamp()) + spent) / dev->frame_line_cycles,
+                       dev->frame_lines);
+    while (work > 0.0) {
+        double       end;
+        const double rate  = dev->frame_rate[neomagic_2160_region(dev, line, &end)];
+        const double avail = (end - line) * dev->frame_line_cycles;
+
+        if (work <= avail * rate) {
+            spent += work / rate;
+            break;
+        }
+        work -= avail * rate;
+        spent += avail;
+        line = end >= dev->frame_lines ? 0.0 : end;
+    }
+    return start + (uint64_t) (spent + 0.5);
+}
+
+static int
+neomagic_scan_bytes(const neomagic_t *dev, const svga_t *svga)
+{
+    switch (dev->gr[0x90] & 7) {
+        case 1:
+            return svga->hdisp;
+        case 2:
+        case 3:
+            return svga->hdisp * 2;
+        case 4:
+            return svga->hdisp * 3;
+        default:
+            return svga->chain4 ? (svga->lowres ? (svga->hdisp >> 1) : svga->hdisp) : (svga->hdisp >> 1);
+    }
+}
+
+static void neomagic_panel_size(uint8_t model, uint8_t panel_id, int *pw, int *ph);
+static double neomagic_lcd_frame_hz(const neomagic_t *dev);
+
+static void
+neomagic_2160_update_timing(neomagic_t *dev, const svga_t *svga, double dot_freq)
+{
+    const int lcd     = !!(dev->gr[0x20] & 0x02);
+    double    line_hz = 0.0;
+
+    dev->frame_region_end  = 0;
+    dev->frame_line_cycles = 0.0;
+    if (svga->dpms || svga->dispend <= 0 || svga->vtotal <= 0 || svga->hdisp <= 0)
+        return;
+    if (lcd) {
+        int pw = 800;
+        int ph = 600;
+
+        neomagic_panel_size(dev->model, dev->panel_id, &pw, &ph);
+        dev->frame_blank  = NM2093_LCD_VBLANK_LINES;
+        dev->frame_lines  = ph + NM2093_LCD_VBLANK_LINES;
+        dev->frame_active = MIN(svga->dispend, ph);
+        /* 480 lines start at row 56, not 60; 400 at row 100. */
+        dev->frame_top    = dev->frame_active == 480 && ph == 600 ? 56 : (ph - dev->frame_active) / 2;
+        line_hz           = dev->frame_lines * neomagic_lcd_frame_hz(dev);
+    } else {
+        const double dots = (double) svga->htotal * svga->char_width * ((svga->seqregs[1] & 8) ? 2.0 : 1.0);
+
+        dev->frame_lines  = svga->vtotal;
+        dev->frame_active = MIN(svga->dispend, svga->vtotal);
+        dev->frame_blank  = svga->vtotal - dev->frame_active;
+        dev->frame_top    = 0;
+        if (dots > 0.0)
+            line_hz = dot_freq / dots;
+    }
+    if (line_hz <= 0.0)
+        return;
+
+    const double bytes_per_ns = neomagic_scan_bytes(dev, svga) * line_hz / 1.0e9;
+    const double panel        = lcd ? NM2160_PANEL_SHARE : 0.0;
+    const double picture      = MIN(panel + bytes_per_ns / NM2160_DRAM_BYTES_PER_NS, 0.8);
+    const double panel_wait   = lcd ? NM2160_READ_WAIT_PANEL : 0.0;
+    /* The wait grows with the picture's demand up to 16 bpp, and is shorter at 24 bpp. */
+    const double wait         = (dev->gr[0x90] & 7) == 4 ? NM2160_READ_WAIT_24BPP : bytes_per_ns * 1000.0 * NM2160_READ_WAIT_BYTE;
+    const double scale        = neomagic_cycles_per_ns();
+
+    dev->frame_line_cycles                = cpuclock / line_hz;
+    dev->frame_rate[NM_FRAME_BLANK]       = 1.0;
+    dev->frame_rate[NM_FRAME_BORDER]      = 1.0 - panel;
+    dev->frame_rate[NM_FRAME_PICTURE]     = 1.0 - picture;
+    dev->frame_rate[NM_FRAME_OVERLAY]     = MAX(1.0 - picture - NM2160_OVERLAY_SHARE, 0.1);
+    dev->frame_read_wait[NM_FRAME_BLANK]  = 0.0;
+    dev->frame_read_wait[NM_FRAME_BORDER] = panel_wait * scale;
+    dev->frame_read_wait[NM_FRAME_PICTURE] = (panel_wait + wait) * scale;
+    dev->frame_read_wait[NM_FRAME_OVERLAY] = (panel_wait + wait + NM2160_READ_WAIT_OVERLAY) * scale;
+}
+
+/*
+ * Posted stores, to memory or registers: the processor waits only while two are outstanding.
+ * A store lasts as long as its bus transaction or its memory work, whichever is longer.
+ */
+static int
+neomagic_2160_post(neomagic_t *dev, uint64_t now, double bus_clocks, double memory_ns)
+{
+    const uint64_t first = dev->write_done[0];
+    const uint64_t last  = dev->write_done[1];
+    const double   rate  = memory_ns > 0.0 && dev->frame_line_cycles > 0.0 ? dev->frame_rate[neomagic_2160_region_now(dev, now)] : 1.0;
+    const double   cost  = MAX(bus_clocks * pci_timing, memory_ns * neomagic_cycles_per_ns() / rate);
+
+    dev->write_done[0]    = last;
+    dev->write_done[1]    = MAX(now, last) + neomagic_service_cycles(dev, (int) (cost * 256.0 + 0.5));
+    dev->vram_last_access = dev->write_done[1];
+    return first > now ? (int) (first - now) : 0;
+}
+
+static int
+neomagic_2160_store_wait(neomagic_t *dev, uint32_t addr, unsigned int width)
+{
+    svga_t        *svga   = &dev->svga;
+    const uint64_t now    = cpu_bus_timestamp();
+    const uint32_t dword  = addr >> 2;
+    const uint32_t prev   = dev->vram_write_addr >> 2;
+    const int      posted = dev->write_done[1] > now;
+    const int      next   = posted && dword == prev + 1;
+    const int      same   = posted && dword == prev;
+    const int      split  = (addr & 3) + width > 4;
+    double         bus    = 4.0;  /* one transaction */
+    double         memory = 71.6; /* ns */
+
+    dev->vram_write_addr = addr + (split ? width - 1 : 0);
+    if (!(dev->gr[0x90] & 7) && (svga->gdcreg[6] & 1) && !svga->chain4 && !svga->fb_only && !svga->chain2_write) {
+        /* Planar: each byte is a dword of display memory. */
+        if (width == 4)
+            memory = next ? 171.0 : 191.0;
+        else if (width == 2)
+            memory = 92.0;
+        else
+            memory = 69.5;
+        if (width < 4 && (next || same))
+            bus = width == 2 ? 3.45 : 3.25;
+    } else if (width == 4 && split) {
+        bus    = 8.0;
+        memory = 143.0;
+    } else if (!(dev->gr[0x10] & 0x30) || !(dev->gr[0x90] & 7)) {
+        /* No bursts, as in mode 13h whatever GR10 says. */
+        if (next || same) {
+            bus = 3.1;
+            if (!(dev->gr[0x90] & 7))
+                memory = 65.6;
+        }
+    } else if (split) {
+        bus = 3.0;
+    } else if (next) {
+        bus    = 1.53;
+        memory = 35.1;
+    } else if (same) {
+        bus = width == 2 ? 3.5 : 3.8;
+    } else if (posted && (dword >> 10) != (prev >> 10)) {
+        memory = 88.0; /* another page */
+    }
+    return neomagic_2160_post(dev, now, bus, memory);
+}
+
+/* A load waits for the stores before it, then costs one transaction per dword, whatever its width. */
+static int
+neomagic_2160_load_wait(neomagic_t *dev, uint32_t addr, unsigned int width)
+{
+    const uint64_t now    = cpu_bus_timestamp();
+    const int      reads  = (addr & 3) + width > 4 ? 2 : 1;
+    const uint64_t ready  = dev->write_done[1] ? dev->write_done[1] + (uint64_t) neomagic_pci_cycles(24) : 0;
+    double         wait   = ready > now ? (double) (ready - now) : 0.0;
+    const double   extra  = dev->frame_line_cycles > 0.0 ? dev->frame_read_wait[neomagic_2160_region_now(dev, now)] : 0.0;
+
+    wait += reads * (15.7 * pci_timing + extra);
+    /* After about 0.85 us without an access a load takes longer, in blanking too. */
+    if (now > dev->vram_last_access + (uint64_t) (850.0 * neomagic_cycles_per_ns()))
+        wait += 235.0 * neomagic_cycles_per_ns();
+    memset(dev->write_done, 0, sizeof(dev->write_done));
+    dev->vram_last_access = now + (uint64_t) wait;
+    return neomagic_service_cycles(dev, (int) (wait * 256.0 + 0.5));
+}
+
+/* The time until the posted stores are done, for accesses that are not posted themselves. */
+static int
+neomagic_2160_drain(neomagic_t *dev)
+{
+    const uint64_t now  = cpu_bus_timestamp();
+    const int      wait = dev->write_done[1] > now ? (int) (dev->write_done[1] - now) : 0;
+
+    memset(dev->write_done, 0, sizeof(dev->write_done));
+    return wait;
+}
+
+/*
+ * The posted-write model the NM2200 keeps until that chip has been
+ * measured [I] (the ThinkPad 380Z). It is the earlier fit to the 380D's
  * T6b runs, before the consolidated stream, scanout and LCD retrace model below,
  * which is the NM2093's alone [M: 380D].
  */
@@ -737,8 +1048,22 @@ neomagic_vram_write_straddle(svga_t *svga, uint32_t addr, uint32_t val, unsigned
     static type                                                                    \
     neomagic_read##size##suffix(uint32_t addr, void *priv)                           \
     {                                                                              \
-        svga_t *svga = priv;                                                       \
+        svga_t     *svga = priv;                                                   \
+        neomagic_t *dev  = svga->priv;                                             \
                                                                                    \
+        if (dev->model == NEOMAGIC_NM2160) {                                       \
+            /* The whole cost of the access; the SVGA core's own charge is dropped. */ \
+            const int left = cycles - neomagic_2160_load_wait(dev, addr, width);   \
+            type      val;                                                         \
+                                                                                   \
+            if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
+                || neomagic_linear_swap(svga, addr, linear))                       \
+                val = (type) neomagic_vram_read_straddle(svga, addr, width, linear); \
+            else                                                                   \
+                val = svga_read##size##suffix(addr, priv);                         \
+            cycles = left;                                                         \
+            return val;                                                            \
+        }                                                                          \
         neomagic_vram_read_timing(priv, addr, width, linear);                        \
         if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
             || neomagic_linear_swap(svga, addr, linear))                           \
@@ -750,7 +1075,19 @@ neomagic_vram_write_straddle(svga_t *svga, uint32_t addr, uint32_t val, unsigned
     {                                                                              \
         svga_t   *svga      = priv;                                                 \
         const int base_cost = video_timing_get(&svga->timing)->write_##lane;         \
+        neomagic_t *dev     = svga->priv;                                          \
                                                                                    \
+        if (dev->model == NEOMAGIC_NM2160) {                                       \
+            const int left = cycles - neomagic_2160_store_wait(dev, addr, width);  \
+                                                                                   \
+            if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
+                || neomagic_linear_swap(svga, addr, linear))                       \
+                neomagic_vram_write_straddle(svga, addr, val, width, linear);      \
+            else                                                                   \
+                svga_write##size##suffix(addr, val, priv);                         \
+            cycles = left;                                                         \
+            return;                                                                \
+        }                                                                          \
         cycles -= neomagic_vram_write_timing(svga, addr, width, linear, base_cost);  \
         if (((width) > 1 && svga->fast && (((addr) & 0xfffu) + (width)) > 0x1000u) \
             || neomagic_linear_swap(svga, addr, linear)) {                         \
@@ -1352,8 +1689,6 @@ neomagic_dstn_set(const monitor_t *monitor, int brightness, int contrast, int sa
 }
 
 #define NM2093_LCD_FRAME_HZ 60.45
-#define NM2160_LCD_FRAME_HZ 80.81 /* 2,887,478 CPU clocks at 233.33 MHz in every mode [M: 380XD]. */
-#define NM2093_LCD_VBLANK_LINES 28
 
 /* The panel's own frame rate, or 0 where the CRTC timings are kept: the NM2160's
    was measured on the 380XD's 800x600 dual-scan panel, the NM2200's was not [I]. */
@@ -1381,6 +1716,11 @@ neomagic_vsync(svga_t *svga)
     neomagic_t *dev = svga->priv;
     int         pw, ph;
 
+    if (dev->model == NEOMAGIC_NM2160) {
+        dev->frame_retrace    = cpu_bus_timestamp();
+        dev->frame_region_end = 0;
+        return;
+    }
     if (dev->gr[0x20] & 0x02) {
         neomagic_panel_size(dev->model, dev->panel_id, &pw, &ph);
         const double line_hz = (ph + NM2093_LCD_VBLANK_LINES) * NM2093_LCD_FRAME_HZ;
@@ -1392,7 +1732,26 @@ neomagic_vsync(svga_t *svga)
 static uint8_t
 neomagic_status(const neomagic_t *dev, uint8_t status)
 {
-    /* The LCD retrace pulse is the NM2093's [M: 380D]; the other chips keep the CRTC status. */
+    /*
+     * With the LCD on, both status bits of the NM2160 follow the panel: a retrace pulse of four lines
+     * in every mode, and display enable in the picture rows, for about 20 ns per pixel [M: 380XD].
+     */
+    if (dev->model == NEOMAGIC_NM2160 && neomagic_xd_lcd(dev) && dev->frame_line_cycles > 0.0) {
+        const svga_t *svga = &dev->svga;
+        const double  line = neomagic_2160_line(dev, cpu_bus_timestamp());
+        const double  time = (line - (int) line) * dev->frame_line_cycles / neomagic_cycles_per_ns();
+        const int     dots = (svga->gdcreg[6] & 1) ? svga->hdisp : (svga->hdisp * 8 / MAX(svga->char_width, 8));
+        double        end;
+        const int     region = neomagic_2160_region(dev, line, &end);
+
+        status &= ~0x09;
+        if (region < NM_FRAME_PICTURE || time >= 570.0 + 20.25 * MIN(dots, 800))
+            status |= 0x01;
+        if (line >= 0.8 && line < 4.8)
+            status |= 0x08;
+        return status;
+    }
+    /* The LCD retrace pulse is the NM2093's [M: 380D]; the NM2200 keeps the CRTC status. */
     if (dev->model != NEOMAGIC_NM2093 || !(dev->gr[0x20] & 0x02))
         return status;
 
@@ -1910,6 +2269,94 @@ neomagic_blt_trigger_on_dst(uint32_t control)
     return ((neomagic_linear_operation(control, NM_BLT_LINEAR_FILL) || neomagic_linear_operation(control & ~(NM_BLT_XY_X_DEC | NM_BLT_XY_Y_DEC), NM_BLT_LINEAR_COPY) || neomagic_linear_operation(control & ~NM_BLT_SOURCE_TRANS, NM_BLT_LINEAR_VRAM_MONO) || neomagic_linear_operation(control & ~NM_BLT_SOURCE_TRANS, NM_BLT_LINEAR_HOST_COLOR) || neomagic_linear_operation(control & ~NM_BLT_SOURCE_TRANS, NM_BLT_LINEAR_HOST_MONO) || neomagic_linear_pattern(control & ~NM_BLT_SOURCE_TRANS)) && (control & NM_BLT_TRIGGER_DST)) || neomagic_ddraw_operation(control, NM_BLT_WINDOWS_DDRAW_KEY_COPY_8);
 }
 
+/* When a command accepted now can start: after the remaining service time of earlier ones. */
+static uint64_t
+neomagic_blt_start(neomagic_t *dev)
+{
+    const uint64_t now = cpu_bus_timestamp();
+
+    if (timer_is_enabled(&dev->blt_timer) && !TIMER_LESS_THAN_VAL(&dev->blt_timer, now))
+        return timer_get_ts_int(&dev->blt_timer);
+    return now;
+}
+
+static void
+neomagic_blt_busy_until(neomagic_t *dev, uint64_t end)
+{
+    /* Arm from the bus cycle, which may be ahead of the global TSC in a CPU block. */
+    timer_disable(&dev->blt_timer);
+    dev->blt_timer.ts_integer = end;
+    timer_enable(&dev->blt_timer);
+}
+
+static void
+neomagic_blt_add_busy_time(neomagic_t *dev, uint64_t picoseconds)
+{
+    neomagic_blt_busy_until(dev, neomagic_blt_start(dev) + (uint64_t) (picoseconds * (cpuclock / 1.0e12) + 0.5));
+}
+
+/*
+ * NM2160 drawing time: a fixed part, then memory time per row, per block of four 16-byte units and
+ * per quadword [M: 380XD]. A row that is not aligned can touch one more unit, and so need one more
+ * block; 8 bytes off costs it, 32 bytes off does not.
+ * It depends on what the operation reads, not on the display mode. The block and quadword parts with
+ * a destination operand are split by analogy: only rows of whole blocks were measured [I].
+ */
+enum {
+    NM_WORK_FILL = 0,
+    NM_WORK_COPY,
+    NM_WORK_MONO_PATTERN,
+    NM_WORK_COLOR_PATTERN,
+    NM_WORK_MONO_8,
+    NM_WORK_MONO_16
+};
+
+static uint64_t
+neomagic_2160_blt_end(neomagic_t *dev, int kind, uint32_t rop, uint32_t dst, uint32_t dst_pitch,
+                      uint32_t src, uint32_t src_pitch, uint32_t row_bytes, uint32_t height)
+{
+    /* All in ns. */
+    static const struct {
+        double fixed;
+        double row;
+        double block;
+        double qword;
+    } cost[] = {
+        [NM_WORK_FILL]          = { 1930.0, 88.7, 0.0, 20.3 },
+        [NM_WORK_COPY]          = { 1890.0, 12.9, 273.4, 26.8 },
+        [NM_WORK_MONO_PATTERN]  = { 1137.0, 142.3, 0.0, 19.55 },
+        [NM_WORK_COLOR_PATTERN] = { 856.0, 164.4, 0.0, 19.84 },
+        [NM_WORK_MONO_8]        = { 1930.0, 251.9, 0.0, 30.7 },
+        [NM_WORK_MONO_16]       = { 1930.0, 244.4, 22.4, 26.4 }
+    };
+    const int destination = !!((rop ^ (rop >> 1)) & 5);
+    uint64_t  blocks      = 0;
+    uint64_t  qwords      = 0;
+
+    /* A copy that ignores its source is a fill. */
+    if (kind == NM_WORK_COPY && !((rop ^ (rop >> 2)) & 3))
+        kind = NM_WORK_FILL;
+    for (uint32_t row = 0; row < height; row++) {
+        uint32_t count = ((dst & 7) + row_bytes + 7) >> 3;
+        uint32_t whole = ((dst & 15) + row_bytes + 15) >> 4;
+
+        if (kind == NM_WORK_COPY) {
+            count = MAX(count, ((src & 7) + row_bytes + 7) >> 3);
+            whole = MAX(whole, ((src & 15) + row_bytes + 15) >> 4);
+        }
+        qwords += count;
+        blocks += (whole + 3) >> 2;
+        dst += dst_pitch;
+        src += src_pitch;
+    }
+
+    const double   memory = height * cost[kind].row + blocks * (cost[kind].block + (destination ? 180.0 : 0.0))
+        + qwords * cost[kind].qword;
+    const uint64_t start  = neomagic_blt_start(dev);
+
+    return MAX(neomagic_2160_work_end(dev, start, cost[kind].fixed, memory), start + (uint64_t) (1930.0 * neomagic_cycles_per_ns()));
+}
+
 /*
  * Fill with an 8x8 pattern held in video memory: one byte per row when
  * monochrome, otherwise eight pixels per row. Driver-derived from Win98 GDI
@@ -1985,6 +2432,9 @@ neomagic_blt_pattern(neomagic_t *dev, uint32_t pitch, uint32_t bytes)
         neomagic_mark_vram_changed(svga, offset, width * bytes);
     }
     svga->fullchange = svga->monitor->mon_changeframecount;
+    if (dev->model == NEOMAGIC_NM2160)
+        neomagic_blt_busy_until(dev, neomagic_2160_blt_end(dev, mono ? NM_WORK_MONO_PATTERN : NM_WORK_COLOR_PATTERN, rop, first,
+                                                           dst_pitch, 0, 0, width * bytes, height));
     return 1;
 }
 
@@ -2002,19 +2452,6 @@ neomagic_blt_log_reject(neomagic_t *dev)
         return 1;
     pclog("%s: further unsupported commands are not logged\n", dev->log_prefix);
     return 0;
-}
-
-static void
-neomagic_blt_add_busy_time(neomagic_t *dev, uint64_t picoseconds)
-{
-    uint64_t now = cpu_bus_timestamp();
-    /* Preserve the remaining service time of earlier accepted commands. */
-    if (timer_is_enabled(&dev->blt_timer) && !TIMER_LESS_THAN_VAL(&dev->blt_timer, now))
-        now = timer_get_ts_int(&dev->blt_timer);
-    /* Arm from the bus cycle, which may be ahead of the global TSC in a CPU block. */
-    timer_disable(&dev->blt_timer);
-    dev->blt_timer.ts_integer = now + (uint64_t) (picoseconds * (cpuclock / 1.0e12) + 0.5);
-    timer_enable(&dev->blt_timer);
 }
 
 static void
@@ -2193,6 +2630,10 @@ neomagic_blt(neomagic_t *dev)
             neomagic_mark_vram_changed(svga, row_offset, width * bytes);
         }
         svga->fullchange = svga->monitor->mon_changeframecount;
+        if (dev->model == NEOMAGIC_NM2160)
+            neomagic_blt_busy_until(dev, neomagic_2160_blt_end(dev, bytes == 1 ? NM_WORK_MONO_8 : NM_WORK_MONO_16, rop,
+                                                               linear_mono ? dev->blt_dst : (uint32_t) dst_start,
+                                                               linear_mono ? linear_pitch : pitch_bytes, 0, 0, width * bytes, height));
         return;
     }
     if (transfer || mono || linear_host_mono) {
@@ -2228,11 +2669,27 @@ neomagic_blt(neomagic_t *dev)
         dev->transfer_clip_lt     = (control & NM_BLT_CLIP) ? dev->blt_clip_lt : 0;
         dev->transfer_clip_rb     = (control & NM_BLT_CLIP) ? dev->blt_clip_rb : 0xffffffffu;
         dev->transfer_active      = 1;
+        /* The engine draws monochrome host data while it arrives: fitted to single rows [M: 380XD]. */
+        if (dev->model == NEOMAGIC_NM2160 && dev->transfer_mono)
+            dev->transfer_due = neomagic_2160_blt_end(dev, bytes == 1 ? NM_WORK_MONO_8 : NM_WORK_MONO_16, rop,
+                                                      linear_host_mono ? dev->blt_dst : (uint32_t) dst_start,
+                                                      linear_host_mono ? linear_pitch : pitch_bytes, 0, 0, width * bytes, height);
         return;
     }
     if (!width || !height)
         return;
-    neomagic_blt_time_rectangle(dev, fill, bytes, width, height);
+    if (dev->model == NEOMAGIC_NM2160) {
+        const int      linear = linear_fill || windows_ddraw_copy;
+        const uint32_t back   = reverse_x ? (width - 1) * bytes : 0;
+
+        neomagic_blt_busy_until(dev, neomagic_2160_blt_end(dev, fill ? NM_WORK_FILL : NM_WORK_COPY, rop,
+                                                           (linear ? dev->blt_dst : (uint32_t) dst_start) - back,
+                                                           linear ? linear_pitch : pitch_bytes,
+                                                           (linear || windows_copy || windows_forward ? dev->blt_src : (src_y * pitch + src_x) * bytes) - back,
+                                                           linear ? linear_src_pitch : (windows_copy || windows_forward) ? windows_src_pitch : pitch_bytes,
+                                                           width * bytes, height));
+    } else
+        neomagic_blt_time_rectangle(dev, fill, bytes, width, height);
     if (linear_fill) {
         uint32_t length      = width * bytes;
         uint8_t *first       = svga->vram + dev->blt_dst;
@@ -2924,8 +3381,11 @@ neomagic_transfer_write(neomagic_t *dev, uint32_t offset, uint32_t val, unsigned
         }
         dev->svga.fullchange = dev->svga.monitor->mon_changeframecount;
         dev->transfer_mono_offset += 4;
-        if (dev->transfer_mono_offset >= row_bytes * dev->transfer_height)
+        if (dev->transfer_mono_offset >= row_bytes * dev->transfer_height) {
             dev->transfer_active = 0;
+            if (dev->model == NEOMAGIC_NM2160 && dev->transfer_due > cpu_bus_timestamp())
+                neomagic_blt_busy_until(dev, dev->transfer_due);
+        }
         return;
     }
     uint32_t dst              = ((dev->transfer_y + dev->transfer_row) * dev->transfer_pitch + dev->transfer_x + dev->transfer_col) * dev->transfer_bytes;
@@ -3476,9 +3936,11 @@ neomagic_recalctimings(svga_t *svga)
             svga->dots_per_clock >>= 1;
         }
     }
-    /* Scanout contention is fitted to the 380D; the other chips have none until measured [I]. */
+    /* Fitted to the 380D and the 380XD; the NM2200 has none until measured [I]. */
     if (dev->model == NEOMAGIC_NM2093)
         neomagic_update_scanout_timing(dev, svga, dot_freq);
+    else if (dev->model == NEOMAGIC_NM2160)
+        neomagic_2160_update_timing(dev, svga, dot_freq);
 }
 
 /*
@@ -3856,6 +4318,44 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
         mem_mapping_disable(&svga->mapping);
 }
 
+/* The cost of one access to the MMIO windows on the 380XD; the other chips have none until measured [I]. */
+static void
+neomagic_mmio_load_cost(neomagic_t *dev)
+{
+    if (dev->model == NEOMAGIC_NM2160)
+        cycles -= neomagic_2160_drain(dev) + (int) (8.6 * pci_timing + 0.5);
+}
+
+static void
+neomagic_mmio_store_cost(neomagic_t *dev, uint32_t offset)
+{
+    /* About 38 clocks at 233 MHz for a register and 19 for a dword in the data window [M: 380XD]. */
+    if (dev->model == NEOMAGIC_NM2160)
+        cycles -= neomagic_2160_post(dev, cpu_bus_timestamp(), offset >= NM_BLT_DATA ? 2.75 : 5.4, 0.0);
+}
+
+#define NM_MMIO_HANDLERS(window, size, type, base)                 \
+    static type                                                    \
+    neomagic_##window##_read##size##_timed(uint32_t addr, void *priv) \
+    {                                                              \
+        neomagic_mmio_load_cost(priv);                             \
+        return neomagic_##window##_read##size(addr, priv);         \
+    }                                                              \
+    static void                                                    \
+    neomagic_##window##_write##size##_timed(uint32_t addr, type val, void *priv) \
+    {                                                              \
+        neomagic_mmio_store_cost(priv, base);                      \
+        neomagic_##window##_write##size(addr, val, priv);          \
+    }
+
+NM_MMIO_HANDLERS(mmio, , uint8_t, addr - ((neomagic_t *) priv)->mmio_base)
+NM_MMIO_HANDLERS(mmio, w, uint16_t, addr - ((neomagic_t *) priv)->mmio_base)
+NM_MMIO_HANDLERS(mmio, l, uint32_t, addr - ((neomagic_t *) priv)->mmio_base)
+NM_MMIO_HANDLERS(mmio2, , uint8_t, 0)
+NM_MMIO_HANDLERS(mmio2, w, uint16_t, 0)
+NM_MMIO_HANDLERS(mmio2, l, uint32_t, 0)
+#undef NM_MMIO_HANDLERS
+
 /*
  * Time one VGA I/O instruction takes on the 380D beyond the base IN/OUT cost.
  * Measured with tests/machine/tp380d_jztime_probe.asm in real-mode DOS
@@ -3867,37 +4367,49 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
  */
 #define NM2093_IO_SECONDS 283e-9
 
+/* The same on the 380XD, where a read takes longer than a write; byte or word alike [M: 380XD]. */
+#define NM2160_IN_SECONDS  290e-9
+#define NM2160_OUT_SECONDS 239e-9
+
 static void
-neomagic_io_cost(void)
+neomagic_io_cost(void *priv, int write)
 {
-    sub_cycles((int) (cpuclock * NM2093_IO_SECONDS + 0.5));
+    neomagic_t *dev     = priv;
+    double      seconds = NM2093_IO_SECONDS;
+
+    if (dev->model == NEOMAGIC_NM2160) {
+        /* An I/O instruction also waits for the stores before it. */
+        cycles -= neomagic_2160_drain(dev);
+        seconds = write ? NM2160_OUT_SECONDS : NM2160_IN_SECONDS;
+    }
+    sub_cycles((int) (cpuclock * seconds + 0.5));
 }
 
 static uint8_t
 neomagic_inb_timed(uint16_t addr, void *priv)
 {
-    neomagic_io_cost();
+    neomagic_io_cost(priv, 0);
     return neomagic_in(addr, priv);
 }
 
 static uint16_t
 neomagic_inw_timed(uint16_t addr, void *priv)
 {
-    neomagic_io_cost();
+    neomagic_io_cost(priv, 0);
     return neomagic_in(addr, priv) | (neomagic_in(addr + 1, priv) << 8);
 }
 
 static void
 neomagic_outb_timed(uint16_t addr, uint8_t val, void *priv)
 {
-    neomagic_io_cost();
+    neomagic_io_cost(priv, 1);
     neomagic_out(addr, val, priv);
 }
 
 static void
 neomagic_outw_timed(uint16_t addr, uint16_t val, void *priv)
 {
-    neomagic_io_cost();
+    neomagic_io_cost(priv, 1);
     neomagic_out(addr, val & 0xff, priv);
     neomagic_out(addr + 1, val >> 8, priv);
 }
@@ -4319,9 +4831,9 @@ neomagic_init(const device_t *info)
               neomagic_inb_timed, neomagic_outb_timed, neomagic_cursor_draw, neomagic_overlay_draw);
     dev->svga.vram_max           = dev->vram_size;
     dev->svga.decode_mask        = dev->decode_mask;
-    /* The LCD retrace pulse is the NM2093's, measured on the 380D; the other chips
-       keep the CRTC status path until they are measured [I]. */
-    if (dev->model == NEOMAGIC_NM2093)
+    /* The LCD retrace pulse is measured on the 380D and the 380XD; the NM2200
+       keeps the CRTC status path until it is measured [I]. */
+    if (dev->model != NEOMAGIC_NM2200)
         dev->svga.vsync_callback = neomagic_vsync;
     dev->svga.panel_blit         = neomagic_panel_blit;
     dev->svga.adv_flags |= FLAG_CHAIN2_LATCH | FLAG_NM_WIDE_READ;
@@ -4337,10 +4849,10 @@ neomagic_init(const device_t *info)
                     neomagic_write_linear, neomagic_writew_linear, neomagic_writel_linear, NULL, MEM_MAPPING_EXTERNAL, &dev->svga);
     mem_debug_add(neomagic_read, neomagic_write, neomagic_debug_ptr);
     mem_debug_add(neomagic_read_linear, neomagic_write_linear, neomagic_debug_ptr_linear);
-    mem_mapping_add(&dev->mmio_mapping, 0, 0, neomagic_mmio_read, neomagic_mmio_readw, neomagic_mmio_readl,
-                    neomagic_mmio_write, neomagic_mmio_writew, neomagic_mmio_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
-    mem_mapping_add(&dev->mmio2_mapping, 0, 0, neomagic_mmio2_read, neomagic_mmio2_readw, neomagic_mmio2_readl,
-                    neomagic_mmio2_write, neomagic_mmio2_writew, neomagic_mmio2_writel, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_add(&dev->mmio_mapping, 0, 0, neomagic_mmio_read_timed, neomagic_mmio_readw_timed, neomagic_mmio_readl_timed,
+                    neomagic_mmio_write_timed, neomagic_mmio_writew_timed, neomagic_mmio_writel_timed, NULL, MEM_MAPPING_EXTERNAL, dev);
+    mem_mapping_add(&dev->mmio2_mapping, 0, 0, neomagic_mmio2_read_timed, neomagic_mmio2_readw_timed, neomagic_mmio2_readl_timed,
+                    neomagic_mmio2_write_timed, neomagic_mmio2_writew_timed, neomagic_mmio2_writel_timed, NULL, MEM_MAPPING_EXTERNAL, dev);
     mem_mapping_disable(&dev->mmio2_mapping);
     timer_add(&dev->gr_a1_timer, neomagic_gr_a1_tick, dev, 0);
     timer_add(&dev->blt_timer, NULL, dev, 0);
