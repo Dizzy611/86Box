@@ -193,6 +193,16 @@ test_text_cells(void)
     neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
     for (int x = 0; x < 800; x++)
         CHECK(pixels[30][x] == lines[20][x * 4 / 5]);
+    /* The 380XD: cells of 20 with 4 columns after the character, and 16 pixels further right when centred. */
+    xd.model = NEOMAGIC_NM2160;
+    vram[(80 + 1) * 8]     = 'B';
+    vram[(80 + 1) * 8 + 1] = 0x17;
+    neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
+    for (int x = 0; x < 20; x++)
+        CHECK(pixels[30][20 + x] == (x < 16 ? lines[20][16 + x] : 0x101u));
+    xd.panel_scaling = 0;
+    neomagic_panel_copy(s, &src, &dst, 0, 0, 640, 400, 800, 600);
+    CHECK(pixels[120][95 + 16] == 0 && pixels[120][96 + 16] == lines[20][16] && pixels[120][96 + 31] == lines[20][31]);
 }
 
 int

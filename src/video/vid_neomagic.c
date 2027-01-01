@@ -118,13 +118,14 @@ enum {
 #define NM_BLT_DATA         0x100000u
 
 /* GRb0: overlay control. */
+#define NM_PANEL_LAYER_ROWS   1024
+#define NM_PANEL_LAYER_SET    0xff000000u
+#define NM_PANEL_LAYER_INVERT 0x01000000u
 #define NM_OVERLAY_ENABLE 0x01
 #define NM_OVERLAY_KEYED  0x02
 #define NM_OVERLAY_RGB    0x20 /* RGB565 source instead of YUY2 */
 #define NM_OVERLAY_RGB555 0x80 /* NM2200: RGB555 source when NM_OVERLAY_RGB is set [D] */
 
-/* A 380XD draws one flat colour with both scale steps at 2000h, as if they were 0 [M]; the width is inferred. */
-#define NM2160_OVERLAY_STEP 0x1fff
 
 /* NM2200 blitter and Bus Master registers/flags [D]. */
 #define NM2200_BLT_MODE        0x00u
@@ -196,6 +197,9 @@ typedef struct neomagic_t {
     uint8_t         panel_scaling;
     uint8_t         monitor; /* An external monitor is attached. */
     bitmap_t       *panel_buf;
+    uint32_t       *panel_layer;       /* NM2160 cursor and overlay on an expanded screen, in panel pixels */
+    uint8_t         panel_layer_used[NM_PANEL_LAYER_ROWS];
+    int             panel_layer_line;
     dstn_t         *dstn;
     atomic_int      panel_controls;
     int             applied_controls;
@@ -944,9 +948,9 @@ neomagic_ceil_div(int64_t a, int64_t b)
    stays in desktop coordinates. The panel copy replicates one desktop pixel
    over the panel pixels that map to it, so sample the overlay at the first
    panel pixel and line of each desktop pixel. Same conditions as the copy.
-   Seen with the 380D's driver on the NM2093, and on the NM2160 [M: 380XD], whose
-   overlay also starts one panel pixel further left; that is not modelled. The
-   NM2200 keeps the desktop-pixel step until it is checked [I]. */
+   Seen with the 380D's driver on the NM2093. The NM2160 draws in panel pixels
+   instead [M: 380XD]; see neomagic_panel_layer. The NM2200 keeps the
+   desktop-pixel step until it is checked [I]. */
 static int
 neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
 {
@@ -960,6 +964,50 @@ neomagic_overlay_stretch(svga_t *svga, int *pw, int *ph, int *sw, int *sh)
     if (*sw <= 0 || *sh <= 0 || *sw > *pw || *sh > *ph || (*sw == *pw && *sh == *ph))
         return 0;
     return 1;
+}
+
+/*
+ * On an expanded screen the NM2160 draws the cursor and the overlay in panel pixels [M: 380XD].
+ * They are collected here while the desktop lines are drawn, and put on the picture after
+ * neomagic_panel_copy has expanded it. Returns the layer's line.
+ */
+static uint32_t *
+neomagic_panel_layer(neomagic_t *dev, int line, int pw, int ph)
+{
+    const int displine = dev->svga.displine;
+
+    if (line < 0 || line >= ph || ph > NM_PANEL_LAYER_ROWS)
+        return NULL;
+    if (!dev->panel_layer && !(dev->panel_layer = calloc((size_t) pw * ph, sizeof(uint32_t))))
+        return NULL;
+    /* A frame that was not shown leaves its lines behind. */
+    if (displine < dev->panel_layer_line)
+        memset(dev->panel_layer_used, 0, sizeof(dev->panel_layer_used));
+    dev->panel_layer_line = displine;
+    if (!dev->panel_layer_used[line]) {
+        memset(&dev->panel_layer[line * pw], 0, pw * sizeof(uint32_t));
+        dev->panel_layer_used[line] = 1;
+    }
+    return &dev->panel_layer[line * pw];
+}
+
+static void
+neomagic_panel_layer_show(neomagic_t *dev, bitmap_t *dst_buf, int pw, int ph, int show)
+{
+    for (int y = 0; dev->panel_layer && y < MIN(ph, NM_PANEL_LAYER_ROWS); y++) {
+        const uint32_t *layer = &dev->panel_layer[y * pw];
+
+        if (dev->panel_layer_used[y] && show && dst_buf->line[y]) {
+            for (int x = 0; x < pw; x++) {
+                if (layer[x] & NM_PANEL_LAYER_SET)
+                    dst_buf->line[y][x] = layer[x] & 0xffffff;
+                else if (layer[x] & NM_PANEL_LAYER_INVERT)
+                    dst_buf->line[y][x] ^= 0xffffff;
+            }
+        }
+        dev->panel_layer_used[y] = 0;
+    }
+    dev->panel_layer_line = 0;
 }
 
 static uint32_t
@@ -982,26 +1030,30 @@ neomagic_cursor_draw(svga_t *svga, int displine)
         uint32_t bg = neomagic_cursor_color(neomagic_cursor_reg(dev, NM_CURSOR_BG));
         /*
          * On an expanded screen the NM2160 keeps the cursor 64 panel pixels wide and
-         * takes X as a panel position; only the lines are repeated [M: 380XD]. The
-         * panel copy widens this line, so give each desktop pixel the cursor pixel
-         * at the first panel pixel it covers.
+         * takes X as a panel position; only the lines are repeated [M: 380XD].
          */
         int       pw = 0, ph = 0, sw = 0, sh = 0;
         const int stretch = dev->model == NEOMAGIC_NM2160 && neomagic_overlay_stretch(svga, &pw, &ph, &sw, &sh);
-        const int first   = stretch ? (int) neomagic_ceil_div((int64_t) svga->hwcursor_latch.x * sw, pw) : 0;
+        const int top     = stretch ? (int) neomagic_ceil_div((int64_t) svga->displine * ph, sh) : 0;
+        const int bottom  = stretch ? (int) neomagic_ceil_div(((int64_t) svga->displine + 1) * ph, sh) : 0;
 
-        for (unsigned n = 0; n < NM_CURSOR_SIZE; n++) {
-            unsigned x   = n;
-            int      dst = xbase + n;
-            if (stretch) {
-                x   = (unsigned) neomagic_ceil_div((int64_t) (first + n) * pw, sw) - svga->hwcursor_latch.x;
-                dst = first + n + svga->x_add;
-                if (x >= NM_CURSOR_SIZE || first + (int) n >= sw)
-                    break;
-            }
+        for (unsigned x = 0; x < NM_CURSOR_SIZE; x++) {
+            int     dst    = xbase + x;
             uint8_t bit    = 0x80 >> (x & 7);
             int     source = !!(svga->vram[address + x / 8] & bit);
             int     mask   = !!(svga->vram[address + 8 + x / 8] & bit);
+            if (stretch) {
+                dst = svga->hwcursor_latch.x + x;
+                for (int y = top; y < bottom && dst >= 0 && dst < pw; y++) {
+                    uint32_t *layer = neomagic_panel_layer(dev, y, pw, ph);
+
+                    if (layer && mask)
+                        layer[dst] = NM_PANEL_LAYER_SET | (source ? bg : fg);
+                    else if (layer && source)
+                        layer[dst] ^= (layer[dst] & NM_PANEL_LAYER_SET) ? 0xffffff : NM_PANEL_LAYER_INVERT;
+                }
+                continue;
+            }
             if (dst < 0 || dst >= 2048)
                 continue;
             if (mask)
@@ -1023,7 +1075,7 @@ neomagic_overlay_supported(const neomagic_t *dev)
     const uint8_t *gr      = dev->gr;
     uint8_t        allowed = NM_OVERLAY_ENABLE | NM_OVERLAY_KEYED | NM_OVERLAY_RGB;
 
-    /* The NM2160 draws RGB sources with bit 7 set too [M: 380XD]; that they stay RGB565 is inferred. */
+    /* The NM2160 ignores bit 7: an RGB source stays RGB565 [M: 380XD]. */
     if (dev->model != NEOMAGIC_NM2093 && (gr[0xb0] & NM_OVERLAY_RGB))
         allowed |= NM_OVERLAY_RGB555;
     return (gr[0xb0] & NM_OVERLAY_ENABLE) && !(gr[0xb0] & ~allowed);
@@ -1039,7 +1091,7 @@ neomagic_overlay_update(neomagic_t *dev)
     int            y1   = gr[0xb5] | ((gr[0xb4] & 0x0f) << 8);
     int            y2   = gr[0xb6] | ((gr[0xb4] & 0xf0) << 4);
 
-    /* A step of zero repeats the first pixel; see NM2160_OVERLAY_STEP. */
+    /* A step of zero repeats the first pixel on the NM2160 [M: 380XD]. */
     int            steps = dev->model == NEOMAGIC_NM2160 || ((gr[0xc0] || gr[0xc1]) && (gr[0xc2] || gr[0xc3]));
 
     svga->overlay.ena       = neomagic_overlay_supported(dev) && x2 >= x1 && y2 >= y1 && steps;
@@ -1357,8 +1409,9 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
     int blank     = svga->dpms || svga->scrblank;
     int oversized = src_w > pw || src_h > ph;
     int stretch   = dev->panel_scaling && !(dev->gr[0x30] & 0x10);
-    /* 40-column cells are 16 pixels wide here; how the panel expands them is not measured. */
-    int text_8dot = !(svga->gdcreg[6] & 1) && (svga->seqregs[1] & 9) == 1 && !(src_w & 7) && (src_w / 8 <= 160);
+    /* 40-column cells are 16 pixels wide here. Their expansion is measured on the 380XD only. */
+    int dots      = (svga->seqregs[1] & 8) ? 16 : 8;
+    int text_8dot = !(svga->gdcreg[6] & 1) && (svga->seqregs[1] & 1) && !(src_w & 7) && (src_w / 8 <= 160) && (dots == 8 || (neomagic_xd_lcd(dev) && src_w / 4 * 5 == pw));
 
     /* Copy the visible span once, clearing only exposed borders. Native
        graphics, centred modes and oversized modes all use a 1:1 mapping. */
@@ -1368,6 +1421,9 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
         /* The 380XD shows 480 lines from panel row 56, but 400 lines from row 100 [M: 380XD]. */
         if (!oversized && neomagic_xd_lcd(dev) && src_h == 480)
             oy = 56;
+        /* and 40-column text one character further right [M: 380XD]. */
+        if (!oversized && neomagic_xd_lcd(dev) && !(svga->gdcreg[6] & 1) && (svga->seqregs[1] & 8) && src_w + 2 * 16 <= pw)
+            ox += 16;
         int cw = MIN(src_w, pw);
         int ch = MIN(src_h, ph);
         int visible = !blank && x_start > -cw && x_start < 2048;
@@ -1407,16 +1463,15 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
     for (int x = 0; x < pw; x++)
         xmap[x] = (x * expanded) / pw;
     if (text_8dot) {
-        int      cols     = src_w / 8;
+        int      cols     = src_w / dots;
         int      cell_h   = (svga->crtc[9] & 0x1f) + 1;
         int      blink    = (svga->attrregs[0x10] & 0x08) != 0;
         /*
-         * The 380XD keeps the character 8 panel pixels wide in a cell of 10. The two
-         * columns after it are background for letters and lit for DBh, so they are
-         * taken to repeat the last dot of the line drawing characters, as the ninth
-         * dot does [M: 380XD, mode 3; the range is inferred].
+         * The 380XD keeps the character 8 panel pixels wide in a cell of 10, or 16 in
+         * 20 with 40 columns. The columns after it are background, but repeat the last
+         * dot of characters C0h-DFh, as the ninth dot does [M: 380XD, modes 1 and 3].
          */
-        const int xd_cells = neomagic_xd_lcd(dev) && cols * 10 == pw;
+        const int xd_cells = neomagic_xd_lcd(dev) && src_w / 4 * 5 == pw;
         uint32_t  exp_line[160 * 9];
 
         for (int y = 0; y < ph; y++) {
@@ -1428,9 +1483,9 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
             uint32_t row_base = svga->memaddr_latch + (uint32_t) text_row * ((uint32_t) svga->rowoffset << 1);
 
             for (int c = 0; c < cols; c++) {
-                int       sx_base = x_start + c * 8;
-                uint32_t *e       = xd_cells ? dst_buf->line[y] + c * 10 : exp_line + c * 9;
-                for (int bit = 0; bit < 8; bit++) {
+                int       sx_base = x_start + c * dots;
+                uint32_t *e       = xd_cells ? dst_buf->line[y] + c * (dots / 4 * 5) : exp_line + c * 9;
+                for (int bit = 0; bit < dots; bit++) {
                     int sx = sx_base + bit;
                     e[bit] = (sx >= 0 && sx < 2048) ? src_buf->line[sy][sx] : 0;
                 }
@@ -1438,11 +1493,12 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
                 uint32_t cell = svga->remap_func(svga, (row_base + (uint32_t) c) << 2) & svga->vram_display_mask;
                 uint8_t  attr = svga->vram[cell + 1];
                 uint8_t  bg   = (attr >> 4) & (blink ? 0x07 : 0x0f);
-                e[8]          = svga->pallook[svga->egapal[bg]];
+                e[dots]       = svga->pallook[svga->egapal[bg]];
                 if (xd_cells) {
                     if ((svga->vram[cell] & 0xe0) == 0xc0 && (svga->attrregs[0x10] & 4))
-                        e[8] = e[7];
-                    e[9] = e[8];
+                        e[dots] = e[dots - 1];
+                    for (int x = dots + 1; x < dots / 4 * 5; x++)
+                        e[x] = e[dots];
                 }
             }
             if (xd_cells)
@@ -1501,6 +1557,7 @@ neomagic_panel_blit(svga_t *svga, int x_start, int y_start, int src_w, int src_h
     video_wait_for_blit_monitor(svga->monitor);
 
     neomagic_panel_copy(svga, src_buf, dst_buf, x_start, y_start, src_w, src_h, pw, ph);
+    neomagic_panel_layer_show(dev, dst_buf, pw, ph, !svga->dpms && !svga->scrblank);
     if (dev->dstn) {
         int controls = atomic_load(&dev->panel_controls);
         if (controls != dev->applied_controls) {
@@ -1528,12 +1585,12 @@ neomagic_panel_blit(svga_t *svga, int x_start, int y_start, int src_w, int src_h
 }
 
 /*
- * At 800x600 a 380XD starts the overlay with the second source line, at 8, 16 and 24 bpp;
- * at 640x480 with the first, centred or expanded [M]. The cause is not known. A line as wide
- * as the panel is taken as the condition, and the line is skipped after scaling [I].
+ * In modes as wide as the panel a 380XD counts one vertical step before the overlay's first
+ * line, so at 1:1 the first source line is never shown: 800x600 at 8, 16 and 24 bpp, and
+ * 1024x768. 640-pixel modes start at the first line, centred or expanded [M].
  */
 static unsigned
-neomagic_overlay_first_line(const svga_t *svga)
+neomagic_overlay_first_step(const svga_t *svga)
 {
     const neomagic_t *dev = svga->priv;
     int               pw  = 0;
@@ -1543,6 +1600,39 @@ neomagic_overlay_first_line(const svga_t *svga)
         return 0;
     neomagic_panel_size(dev->model, dev->panel_id, &pw, &ph);
     return svga->hdisp >= pw;
+}
+
+/*
+ * The source line of overlay line n. The vertical step has 13 bits, and a carry into bit 12 moves
+ * on by one line; a sum of two or more lines leaves that bit clear. So 2:1 and smaller do not
+ * work: 1800h shows every line twice and 1FFFh hardly moves [M: 380XD].
+ */
+static uint32_t
+neomagic_overlay_line_2160(uint32_t n, uint32_t step)
+{
+    uint32_t frac = 0;
+    uint32_t line = 0;
+
+    if (step <= 0x1000)
+        return (uint32_t) (((uint64_t) n * step) >> 12);
+    while (n--) {
+        frac += step;
+        line += (frac >> 12) & 1;
+        frac &= 0xfff;
+    }
+    return line;
+}
+
+/*
+ * The 20.12 source position of overlay pixel n. The horizontal step has 13 bits too, but its
+ * advance stops at one pixel: a step above 1000h only blends with the next one [M: 380XD].
+ */
+static uint32_t
+neomagic_overlay_pos_2160(uint32_t n, uint32_t step)
+{
+    const uint32_t pos = n * step;
+
+    return (step >= 0x1000) ? (n << 12) | (pos & 0xfff) : pos;
 }
 
 /* Source pixel x as three components, Y U V or R G B. Nothing is fetched past limit bytes: it reads as zero. */
@@ -1594,6 +1684,45 @@ neomagic_overlay_pixel_2160(const uint8_t *gr, const uint8_t *row, uint32_t avai
     return neomagic_overlay_yuv(c[0], c[1], c[2]);
 }
 
+/* floor(x * pw / sw - 3/4) */
+static int
+neomagic_overlay_column_2160(int x, int pw, int sw)
+{
+    return (int) neomagic_ceil_div(4 * (int64_t) x * pw - 7 * (int64_t) sw + 1, 4 * (int64_t) sw);
+}
+
+/*
+ * The overlay on an expanded screen: the scale steps count panel pixels and lines, whatever
+ * desktop pixel lies under them. Desktop column x maps to panel column floor(x * pw / sw - 3/4)
+ * for the first and the last column alike, and line y to ceil(y * ph / sh) [M: 380XD, 640x480].
+ */
+static void
+neomagic_overlay_draw_panel(svga_t *svga, int pw, int ph, int sw, int sh)
+{
+    neomagic_t       *dev     = svga->priv;
+    const uint8_t    *gr      = dev->gr;
+    const hwcursor_t *overlay = &svga->overlay_latch;
+    const uint32_t    hstep   = (gr[0xc0] << 8) | gr[0xc1];
+    const uint32_t    vstep   = (gr[0xc2] << 8) | gr[0xc3];
+    const int         first   = (int) neomagic_ceil_div((int64_t) overlay->y * ph, sh);
+    const int         bottom  = (int) neomagic_ceil_div(((int64_t) svga->displine + 1) * ph, sh);
+    const int         end     = MIN(overlay->x + overlay->cur_xsize, sw) - 1;
+    const int         left    = neomagic_overlay_column_2160(overlay->x, pw, sw);
+    const int         right   = neomagic_overlay_column_2160(end, pw, sw);
+
+    for (int y = (int) neomagic_ceil_div((int64_t) svga->displine * ph, sh); y < bottom; y++) {
+        const uint64_t row = (uint64_t) overlay->addr + (uint64_t) neomagic_overlay_line_2160(y - first + neomagic_overlay_first_step(svga), vstep) * overlay->pitch;
+        uint32_t      *dst = neomagic_panel_layer(dev, y, pw, ph);
+
+        if (!dst || row >= dev->vram_size)
+            continue;
+        for (int x = MAX(left, 0); x <= MIN(right, pw - 1); x++) {
+            if (!(gr[0xb0] & NM_OVERLAY_KEYED) || neomagic_overlay_key_match(dev, x * sw / pw))
+                dst[x] = NM_PANEL_LAYER_SET | (neomagic_overlay_pixel_2160(gr, &svga->vram[row], dev->vram_size - row, neomagic_overlay_pos_2160(x - left, hstep)) & 0xffffff);
+        }
+    }
+}
+
 static void
 neomagic_overlay_draw(svga_t *svga, int displine)
 {
@@ -1612,13 +1741,16 @@ neomagic_overlay_draw(svga_t *svga, int displine)
 
     if (line < 0 || displine < 0 || displine >= 2048 || !svga->monitor->target_buffer || !svga->monitor->target_buffer->line[displine])
         return;
+    if (stretch && dev->model == NEOMAGIC_NM2160) {
+        neomagic_overlay_draw_panel(svga, pw, ph, sw, sh);
+        return;
+    }
     if (stretch)
         pline = neomagic_ceil_div((int64_t) svga->displine * ph, sh) - neomagic_ceil_div((int64_t) overlay->y * ph, sh);
-    if (dev->model == NEOMAGIC_NM2160) {
-        hstep &= NM2160_OVERLAY_STEP;
-        vstep &= NM2160_OVERLAY_STEP;
-    }
-    row = (uint64_t) overlay->addr + ((((uint64_t) pline * vstep) >> 12) + neomagic_overlay_first_line(svga)) * overlay->pitch;
+    if (dev->model == NEOMAGIC_NM2160)
+        row = (uint64_t) overlay->addr + (uint64_t) neomagic_overlay_line_2160(pline + neomagic_overlay_first_step(svga), vstep) * overlay->pitch;
+    else
+        row = (uint64_t) overlay->addr + (((uint64_t) pline * vstep) >> 12) * overlay->pitch;
     if (start < -svga->x_add)
         start = -svga->x_add;
     if (end > svga->hdisp)
@@ -1643,7 +1775,7 @@ neomagic_overlay_draw(svga_t *svga, int displine)
 
         if (stretch)
             dx = neomagic_ceil_div((int64_t) x * pw, sw) - neomagic_ceil_div((int64_t) overlay->x * pw, sw);
-        pos  = (uint32_t) (dx * hstep);
+        pos  = (dev->model == NEOMAGIC_NM2160) ? neomagic_overlay_pos_2160((uint32_t) dx, hstep) : (uint32_t) (dx * hstep);
         sx   = pos >> 12;
         frac = pos & 0xfff;
         /* The NM2160 goes on past the pitch, up to the end of memory [I]. */
@@ -3532,6 +3664,28 @@ neomagic_in(uint16_t addr, void *priv)
     return svga_in(addr, svga);
 }
 
+/* The overlay registers' bits that read back on a 380XD after writing FFh [M]. */
+static uint8_t
+neomagic_nm2160_gr_mask(uint8_t index)
+{
+    switch (index) {
+        case 0xb1:
+            return 0x77;
+        case 0xb4:
+            return 0x33;
+        case 0xb7:
+            return 0x0f;
+        case 0xba:
+        case 0xbd:
+            return 0x07;
+        case 0xc0:
+        case 0xc2:
+            return 0x1f;
+        default:
+            return 0xff;
+    }
+}
+
 static void
 neomagic_out(uint16_t addr, uint8_t val, void *priv)
 {
@@ -3566,6 +3720,8 @@ neomagic_out(uint16_t addr, uint8_t val, void *priv)
         if (index == 9 || dev->gr[9] == 0x26) {
             if (index == 0x10 && ((dev->gr[index] ^ val) & 0x30))
                 neomagic_end_stream(dev);
+            if (dev->model == NEOMAGIC_NM2160)
+                val &= neomagic_nm2160_gr_mask(index);
             dev->gr[index] = val;
             if (index == 0x90)
                 neomagic_dac_width(dev);
@@ -4211,6 +4367,7 @@ neomagic_close(void *priv)
     svga_close(&dev->svga);
     if (dev->panel_buf)
         destroy_bitmap(dev->panel_buf);
+    free(dev->panel_layer);
     free(dev->rom.rom);
     free(dev);
 }

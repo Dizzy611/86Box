@@ -1762,6 +1762,56 @@ test_nm2160_overlay(neomagic_t *xd)
     p = overlay_line(s, 800, 10);
     CHECK(p[0] == 0 && p[1] == (uint32_t) (255 * 5 / 8) << 16 && p[2] == (uint32_t) (255 * 6 / 8) << 16);
 
+    /* Above 1000h each pixel still moves on by one, blended with the next. */
+    gr_write(xd, 0xc0, 0x18);
+    gr_write(xd, 0xc1, 0x00);
+    p = overlay_line(s, 800, 10);
+    CHECK(p[0] == 0 && p[1] == (uint32_t) (255 * 4 / 8) << 16 && p[2] == 0 && p[3] == p[1]);
+    gr_write(xd, 0xc0, 0x10);
+
+    /* Vertically, one step is counted before the first line at 800 pixels; 1800h shows lines twice. */
+    gr_write(xd, 0xc2, 0x08);
+    CHECK(overlay_line(s, 800, 10)[0] == 0x0000ffu && overlay_line(s, 800, 11)[0] == 0);
+    CHECK(overlay_line(s, 800, 12)[0] == 0 && overlay_line(s, 800, 13)[0] == 0x00ff00u);
+    CHECK(overlay_line(s, 640, 11)[0] == 0x0000ffu && overlay_line(s, 640, 12)[0] == 0);
+    gr_write(xd, 0xc2, 0x18);
+    CHECK(overlay_line(s, 800, 10)[0] == 0 && overlay_line(s, 800, 11)[0] == 0 && overlay_line(s, 800, 12)[0] == 0x00ff00u);
+    gr_write(xd, 0xc2, 0x10);
+
+    /* Unused register bits read back as zero. */
+    static const uint8_t masks[][2] = { { 0xb1, 0x77 }, { 0xb4, 0x33 }, { 0xb7, 0x0f }, { 0xba, 0x07 }, { 0xbc, 0xff }, { 0xbd, 0x07 }, { 0xc0, 0x1f }, { 0xc2, 0x1f }, { 0xc4, 0xff } };
+    for (unsigned i = 0; i < sizeof(masks) / sizeof(masks[0]); i++) {
+        const uint8_t old = xd->gr[masks[i][0]];
+        gr_write(xd, masks[i][0], 0xff);
+        CHECK(xd->gr[masks[i][0]] == masks[i][1]);
+        gr_write(xd, masks[i][0], old);
+    }
+
+    /* Expanded, the steps count panel pixels and lines, from panel column floor(1.25 * x - 0.75). */
+    const int     scaling = xd->panel_scaling;
+    const uint8_t gr30    = xd->gr[0x30];
+    const int     vdisp   = s->vdisp;
+    gr_write(xd, 0xb2, 16);
+    gr_write(xd, 0xbc, 7);
+    xd->panel_scaling = 1;
+    xd->gr[0x30]      = 0xc2;
+    s->vdisp          = 480;
+    overlay_line(s, 640, 10);
+    s->vdisp = 480;
+    overlay_line(s, 640, 12);
+    CHECK(xd->panel_layer && xd->panel_layer_used[13] && !xd->panel_layer_used[14] && xd->panel_layer_used[15] && xd->panel_layer_used[16]);
+    for (int x = 0; x < 50; x++)
+        CHECK(xd->panel_layer[13 * 800 + x] == ((x < 19) ? 0 : (NM_PANEL_LAYER_SET | 0x0000ffu)));
+    CHECK(xd->panel_layer[15 * 800 + 19] == (NM_PANEL_LAYER_SET | 0x00ff00u));
+    CHECK((xd->panel_layer[15 * 800 + 78] & NM_PANEL_LAYER_SET) && !xd->panel_layer[15 * 800 + 79]);
+    neomagic_panel_layer_show(xd, mock_monitor.target_buffer, 800, 600, 0);
+    CHECK(!xd->panel_layer_used[13] && !xd->panel_layer_used[15]);
+    xd->panel_scaling = scaling;
+    xd->gr[0x30]      = gr30;
+    s->vdisp          = vdisp;
+    gr_write(xd, 0xb2, 0);
+    gr_write(xd, 0xbc, 0);
+
     /* YUY2: GRc4 goes to Y, clamped before the conversion (black 16 and yellow 210/16/146 at 40h). */
     static const uint8_t yuy2[8] = { 16, 128, 16, 128, 210, 16, 210, 146 };
     memcpy(&s->vram[0x150100], yuy2, sizeof(yuy2));
@@ -2192,11 +2242,19 @@ test_group12_nm2160_reads(neomagic_t *nm20)
     memset(line, 0, 640 * sizeof(uint32_t));
     s->hwcursor_latch.addr = 0x1ff000u;
     s->hwcursor_latch.x    = 60;
+    s->displine            = 10;
     neomagic_cursor_draw(s, 10);
-    for (int x = 0; x < 640; x++) {
-        const int panel = (x * 800 + 639) / 640; /* first panel pixel of this desktop pixel */
-        CHECK((line[x] == 0x00ff00u) == (panel >= 60 && panel < 124));
-    }
+    for (int x = 0; x < 640; x++)
+        CHECK(line[x] == 0);
+    /* Desktop line 10 is panel line 13. The cursor goes over the expanded picture, and over an overlay. */
+    CHECK(xd->panel_layer && xd->panel_layer_used[13] && !xd->panel_layer_used[12] && !xd->panel_layer_used[14]);
+    for (int x = 0; x < 800; x++)
+        CHECK(xd->panel_layer[13 * 800 + x] == ((x >= 60 && x < 124) ? (NM_PANEL_LAYER_SET | 0x00ff00u) : 0));
+    bitmap_t *shown = mock_monitor.target_buffer;
+    memset(shown->line[13], 0, 800 * sizeof(uint32_t));
+    neomagic_panel_layer_show(xd, shown, 800, 600, 1);
+    CHECK(shown->line[13][59] == 0 && shown->line[13][60] == 0x00ff00u && shown->line[13][123] == 0x00ff00u && shown->line[13][124] == 0);
+    CHECK(!xd->panel_layer_used[13]);
     xd->gr[0x30] = 0xd2;
     memset(line, 0, 640 * sizeof(uint32_t));
     s->hwcursor_latch.addr = 0x1ff000u;
