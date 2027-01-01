@@ -209,6 +209,8 @@ extern void sound_in_add_source(void (*mix)(int16_t *buffer, int frames, int rat
                                 void *priv);
 extern void sound_in_remove_source(void (*mix)(int16_t *buffer, int frames, int rate, void *priv),
                                    void *priv);
+/* A silent source still occupies the line-in jack. */
+extern int sound_in_line_connected(void);
 /* While a mix() runs: when its first frame is heard, in emulated microseconds
    from now. The line in is taken in emulated time, one block of the poll
    period at a time, and played by the monitors at the time it is meant for,
@@ -458,6 +460,7 @@ extern const device_t ibm_speech_device;
 
 /* IBM Music Feature Card */
 extern const device_t imfc_device;
+extern const device_t imfc_hle_device;
 
 /* IBM PS/1 Audio Card */
 extern const device_t ps1snd_device;

@@ -147,6 +147,7 @@ r128_x64_pshift_imm(r128_x64_emit_t *e, int ext, int xd, int imm)
 
 #define r128_x64_pslld(e, d, n) r128_x64_pshift_imm(e, 6, d, n)
 #define r128_x64_psrld(e, d, n) r128_x64_pshift_imm(e, 2, d, n)
+#define r128_x64_psrad(e, d, n) r128_x64_pshift_imm(e, 4, d, n)
 
 /* CMPPS / CMPPD xd, xs, imm8: each lane of xd becomes all ones where
    the predicate holds and zero elsewhere. Only predicate 1 (LT) is
@@ -321,22 +322,21 @@ r128_x64_soa_ucmp(r128_x64_emit_t *e, uint32_t fn, int xa, int xb, int xt,
 
 /* ------------------------------------------------------------------------
  * Additions to the row prologue, emitted after the scalar prologue has
- * stored the row's aux mask (R128_X64_SP_AUX) and Bayer thresholds
+ * stored the row's aux mask (R128_X64_SP_AUX) and dither adds
  * (R128_X64_SP_DITH). invs is copied to all four lanes of xmm4. With
- * dithering on for a 16-bit destination, the row's Bayer add vectors are
- * built: R128_X64_SP_DITH holds the four thresholds of row py&3, the
+ * dithering on for a 16-bit destination, the row's add vectors are
+ * built: R128_X64_SP_DITH holds the row's four values of 15 - bay, the
  * one for column c in byte c, and lane k takes the byte for column
  * (px+k)&3. r12d holds the first px here and px advances by 4 per
- * group, so each lane keeps its column for the whole row. The vectors
- * hold bay>>1 (red and blue) and bay>>2 (green) for 565, bay>>1
- * for 1555 RGB, or bay for every 4444 channel, matching the modeled
- * quantization. The frame slots e->soa_bay1 and e->soa_bay2 keep them
- * live across groups; 1555 alpha does not consume a Bayer add.
+ * group, so each lane keeps its column for the whole row. The frame slot
+ * e->soa_bay1 keeps that vector live across groups; e->soa_bay2 keeps the
+ * green one, the same for 565 and 16 * (15 - bay) + 7 for 1555 (see
+ * r128_x64_soa_field).
  * ---------------------------------------------------------------------- */
 static void
 r128_x64_emit_soa_prologue(r128_x64_emit_t *e, const rage128_draw_state_t *ds)
 {
-    int dith_on = ds->dither && ds->dst_dt != 6;
+    int dith_on = r128_jit_dith_on(ds);
 
     r128_x64_pshufd(e, 4, 4, 0x00); /* invs splat, lane 0 unchanged */
 
@@ -353,12 +353,12 @@ r128_x64_emit_soa_prologue(r128_x64_emit_t *e, const rage128_draw_state_t *ds)
             r128_x64_alu_r_imm(e, 4, 0, X64_RDX, 0xff);
             r128_x64_pinsrd(e, 0, X64_RDX, k);
         }
-        r128_x64_movaps_rr(e, 1, 0);
-        if (ds->dst_dt != 15)
-            r128_x64_psrld(e, 1, 1);
-        r128_x64_movaps_st(e, 1, X64_RSP, e->soa_bay1);
-        if (ds->dst_dt != 15)
-            r128_x64_psrld(e, 0, ds->dst_dt == 3 ? 1 : 2);
+        r128_x64_movaps_st(e, 0, X64_RSP, e->soa_bay1);
+        if (ds->dst_dt == 3) {
+            r128_x64_pslld(e, 0, 4);
+            r128_x64_splat_imm(e, 1, 7, X64_RCX);
+            r128_x64_paddd(e, 0, 1);
+        }
         r128_x64_movaps_st(e, 0, X64_RSP, e->soa_bay2);
     }
 }
@@ -416,13 +416,10 @@ r128_x64_soa_group_addr(r128_x64_emit_t *e, int ptr_off, int base_off,
 
 /* One color channel ch on four lanes: col = w0*vca[ch] + w1*vcb[ch] +
    w2*vcc[ch], added left to right as in the C, then quantized as
-   (uint32_t) (col * 255.0f + 0.5f). With dith_on the Bayer add vector at
-   frame offset bay_off is added and the sum saturates at 255 (PMINUD),
-   which is r3d_dq. The result is left in xd as integer lanes. xt is
-   scratch and must differ from xd and xmm0. */
+   (uint32_t) (col * 255.0f + 0.5f). The result is left in xd as integer
+   lanes. xt is scratch and must differ from xd and xmm0. */
 static void
-r128_x64_soa_channel(r128_x64_emit_t *e, int xd, int xt, int ch, int dith_on,
-                     int bay_off)
+r128_x64_soa_channel(r128_x64_emit_t *e, int xd, int xt, int ch)
 {
     uint8_t sel = (uint8_t) (ch * 0x55);
 
@@ -440,17 +437,49 @@ r128_x64_soa_channel(r128_x64_emit_t *e, int xd, int xt, int ch, int dith_on,
     r128_x64_sse_rip(e, 0, 0x59, xd, R128_X64_CP_255F);
     r128_x64_sse_rip(e, 0, 0x58, xd, R128_X64_CP_HALFF);
     r128_x64_cvttps2dq(e, xd, xd);
-    if (dith_on) {
+}
+
+/* Byte lanes in xd to the n-bit destination field, cut or dithered as
+   r3d_dither does. For every byte v its scaled sum equals
+     s = (v << (n - 4)) + (v >> (12 - n)) - (v >> 4)
+   for red and blue (n = 5) and for 565 green (n = 6), and the field is
+   (s + 15 - bay) >> 4. With x = v << (n - 4) the two terms are x >> 8 and
+   x >> n, and adding the first to x does not change the second. 1555
+   green has the rounding term (v >> 6) * 8 + 7 instead:
+   (31v + (v >> 6) * 8 + 7 + 16 * (15 - bay)) >> 8. bay_off is the frame
+   slot of the row's add vector, e->soa_bay2 for green. xmm0 is scratch.
+   Mirrors r128_a64_soa_field. */
+static void
+r128_x64_soa_field(r128_x64_emit_t *e, int xd, int n, int dith_on, int bay_off)
+{
+    if (!dith_on) {
+        r128_x64_psrld(e, xd, 8 - n);
+    } else if (n == 5 && bay_off == e->soa_bay2) {
+        r128_x64_movaps_rr(e, 0, xd);
+        r128_x64_pslld(e, 0, 5);
+        r128_x64_psubd(e, 0, xd);
+        r128_x64_psrld(e, xd, 6);
+        r128_x64_pslld(e, xd, 3);
+        r128_x64_paddd(e, xd, 0);
         r128_x64_sse_rm(e, 0x66, 0xFE, xd, X64_RSP, bay_off); /* paddd */
-        r128_x64_sse_rip(e, 0, 0x28, 0, R128_X64_CP_255I);
-        r128_x64_pminud(e, xd, 0);
+        r128_x64_psrld(e, xd, 8);
+    } else {
+        r128_x64_pslld(e, xd, n - 4);
+        r128_x64_movaps_rr(e, 0, xd);
+        r128_x64_psrld(e, 0, 8);
+        r128_x64_paddd(e, xd, 0);
+        r128_x64_movaps_rr(e, 0, xd);
+        r128_x64_psrld(e, 0, n);
+        r128_x64_psubd(e, xd, 0);
+        r128_x64_sse_rm(e, 0x66, 0xFE, xd, X64_RSP, bay_off); /* paddd */
+        r128_x64_psrld(e, xd, 4);
     }
 }
 
 /* Quantize the float channel lanes in xd as r128_x64_soa_channel does,
-   optionally dither, shift right by pre_shr and left by shl into the
-   channel's field, and OR the result into the pack accumulator acc
-   (first = 1 copies instead). acc must not be xd or xmm0. Mirrors
+   cut or dither them to an 8 - pre_shr bit field (r128_x64_soa_field;
+   pre_shr 0 keeps the byte), shift left by shl into place, and OR the
+   result into the pack accumulator acc (first = 1 copies instead). acc must not be xd or xmm0. Mirrors
    r128_a64_soa_quant_pack. */
 static void
 r128_x64_soa_quant_pack(r128_x64_emit_t *e, int xd, int acc, int first,
@@ -459,13 +488,8 @@ r128_x64_soa_quant_pack(r128_x64_emit_t *e, int xd, int acc, int first,
     r128_x64_sse_rip(e, 0, 0x59, xd, R128_X64_CP_255F);
     r128_x64_sse_rip(e, 0, 0x58, xd, R128_X64_CP_HALFF);
     r128_x64_cvttps2dq(e, xd, xd);
-    if (dith_on) {
-        r128_x64_sse_rm(e, 0x66, 0xFE, xd, X64_RSP, bay_off);
-        r128_x64_sse_rip(e, 0, 0x28, 0, R128_X64_CP_255I);
-        r128_x64_pminud(e, xd, 0);
-    }
     if (pre_shr)
-        r128_x64_psrld(e, xd, pre_shr);
+        r128_x64_soa_field(e, xd, 8 - pre_shr, dith_on, bay_off);
     if (shl)
         r128_x64_pslld(e, xd, shl);
     if (first)
@@ -509,24 +533,23 @@ r128_x64_soa_fogf(r128_x64_emit_t *e)
     r128_x64_movaps_rr(e, 14, 0);
 }
 
-/* Table fog factor lanes into xmm14, the interpreter's blend between
-   adjacent table entries. Only untextured states with Z on get here
-   (r128_jit_soa_can). The raw fixed-point zline lanes come from the
-   frame slots R128_X64_SP_SOA_TFA/TFB as two pairs of 64-bit integers
-   and are clamped to [0, 1.0] per lane in general registers, as the
-   interpreter's zc is. q = (zc * 255) >> 7 (r128_zfx_fogpos) holds the
-   entry i in the high dword and the fraction fr in the low dword.
-   With T the fog table, t = (float) fr * 2^-32 and i1 = min(i + 1, 255):
-     f = (T[i] + (T[i1] - T[i]) * t) / 255.0f
-   Lanes: xmm1 (float) fr, then t; xmm14 fd = T[i1] - T[i]; xmm15
-   fa = T[i]. Mirrors r128_a64_soa_tfogf. */
+/* Table fog factor lanes into xmm14, in the interpreter's integer steps.
+   Only untextured states with Z on get here (r128_jit_soa_can). The raw
+   fixed-point zline lanes come from the frame slots
+   R128_X64_SP_SOA_TFA/TFB as two pairs of 64-bit integers and are clamped
+   to [0, 1.0] per lane in general registers, as the interpreter's zc is.
+   pos = zc >> 27 with 0x1000 lowered to 0xfff (r128_zfx_fogpos) holds the
+   entry i in [11:4] and the sixteenths fr in [3:0]. With T the fog table,
+   where T[256] is what the last entry is blended with:
+     f = ((T[i] * 16 + (T[i+1] - T[i]) * fr + 8) >> 4) / 255.0f
+   (r128_fog_level). One word load per lane gets both entries, T[i] in
+   the low byte. Lanes: xmm1 pos, then fr; xmm15 T[i]; xmm14 both
+   entries, then T[i+1], then the sum. PMADDWD multiplies the low words of
+   T[i+1] - T[i] and fr, both of which fit 16 bits; the high word of fr is
+   0. Mirrors r128_a64_soa_tfogf. */
 static void
 r128_x64_soa_tfogf(r128_x64_emit_t *e)
 {
-    float f2m32 = 1.0f / 4294967296.0f;
-    float fm[4] = { f2m32, f2m32, f2m32, f2m32 };
-    int   c2m32 = r128_x64_pool_add(e, fm, 16, 16);
-
     r128_x64_movaps_ld(e, 12, X64_RSP, R128_X64_SP_SOA_TFA);
     r128_x64_movaps_ld(e, 13, X64_RSP, R128_X64_SP_SOA_TFB);
     r128_x64_ld(e, 1, X64_RCX, X64_RBX,
@@ -541,30 +564,29 @@ r128_x64_soa_tfogf(r128_x64_emit_t *e)
             xs = 0;
         }
         r128_x64_zfx_clamp(e, X64_RAX, X64_RDX, xs);
-        r128_x64_mov_r_r(e, 1, X64_RDX, X64_RAX);
-        r128_x64_shift_imm(e, 4, 1, X64_RDX, 8);
-        r128_x64_alu_r_r(e, 0x29, 1, X64_RDX, X64_RAX); /* zc * 255 */
-        r128_x64_shift_imm(e, 5, 1, X64_RDX, R128_ZFX_BITS - 32);
-        r128_x64_mov_r_r(e, 1, X64_RAX, X64_RDX);   /* q       */
-        r128_x64_mov_r_r(e, 0, X64_RDX, X64_RAX);   /* fr      */
-        r128_x64_cvtsi2ss_r64(e, 0, X64_RDX);
-        r128_x64_insertps(e, 1, 0, k, 0);         /* (float) */
-        r128_x64_shift_imm(e, 5, 1, X64_RAX, 32); /* i       */
-        r128_x64_mov_r_r(e, 1, X64_RDX, X64_RAX);
-        r128_x64_alu_r_imm(e, 0, 1, X64_RDX, 1);
-        r128_x64_alu_r_imm(e, 7, 1, X64_RAX, 255);
-        r128_x64_cmov(e, X64_CC_AE, 1, X64_RDX, X64_RAX); /* i1      */
-        r128_x64_ldzx8_sib(e, X64_RAX, X64_RCX, X64_RAX); /* T[i]    */
-        r128_x64_ldzx8_sib(e, X64_RDX, X64_RCX, X64_RDX); /* T[i1]   */
-        r128_x64_alu_r_r(e, 0x29, 0, X64_RDX, X64_RAX);
-        r128_x64_cvtsi2ss_r32(e, 0, X64_RDX);
-        r128_x64_insertps(e, 14, 0, k, 0); /* fd      */
-        r128_x64_cvtsi2ss_r32(e, 0, X64_RAX);
-        r128_x64_insertps(e, 15, 0, k, 0); /* fa      */
+        r128_x64_shift_imm(e, 5, 1, X64_RAX, R128_ZFX_BITS - 12);
+        r128_x64_mov_r_r(e, 0, X64_RDX, X64_RAX);
+        r128_x64_shift_imm(e, 5, 0, X64_RDX, 12);
+        r128_x64_alu_r_r(e, 0x29, 0, X64_RAX, X64_RDX);
+        r128_x64_pinsrd(e, 1, X64_RAX, k);       /* pos     */
+        r128_x64_shift_imm(e, 5, 0, X64_RAX, 4); /* i       */
+        r128_x64_alu_r_r(e, 0x01, 1, X64_RAX, X64_RCX);
+        r128_x64_ldzx16(e, X64_RAX, X64_RAX, 0);
+        r128_x64_pinsrd(e, 14, X64_RAX, k); /* T[i] | T[i+1] << 8 */
     }
-    r128_x64_sse_rip(e, 0, 0x59, 1, c2m32);             /* t       */
-    r128_x64_mulps(e, 14, 1);                           /* fd*t    */
-    r128_x64_addps(e, 14, 15);                          /* +fa     */
+    r128_x64_splat_imm(e, 15, 255, X64_RAX);
+    r128_x64_pand(e, 15, 14);  /* T[i]    */
+    r128_x64_psrld(e, 14, 8);  /* T[i+1]  */
+    r128_x64_splat_imm(e, 0, 15, X64_RAX);
+    r128_x64_pand(e, 1, 0);                /* fr      */
+    r128_x64_psubd(e, 14, 15);
+    r128_x64_sse_rr(e, 0x66, 0xF5, 14, 1); /* pmaddwd */
+    r128_x64_pslld(e, 15, 4);
+    r128_x64_paddd(e, 14, 15);
+    r128_x64_splat_imm(e, 0, 8, X64_RAX);
+    r128_x64_paddd(e, 14, 0);
+    r128_x64_psrld(e, 14, 4);                           /* factor  */
+    r128_x64_cvtdq2ps(e, 14, 14);
     r128_x64_sse_rip(e, 0, 0x5E, 14, R128_X64_CP_255F); /* divps   */
 }
 
@@ -821,6 +843,10 @@ r128_x64_emit_soa_blend(r128_x64_emit_t *e, const rage128_draw_state_t *ds)
             r128_x64_splat_imm(e, 0, (uint32_t) f565[ch][1], X64_RCX);
             r128_x64_pand(e, 11, 0);
             r128_x64_pslld(e, 11, f565[ch][2]);
+            /* the top bits repeated into the zero low bits */
+            r128_x64_movaps_rr(e, 0, 11);
+            r128_x64_psrld(e, 0, 8 - f565[ch][2]);
+            r128_x64_paddd(e, 11, 0);
         }
         r128_x64_cvtdq2ps(e, 11, 11);
         r128_x64_sse_rip(e, 0, 0x5E, 11, R128_X64_CP_255F);
@@ -1125,7 +1151,7 @@ r128_x64_soa_lp_setup(r128_x64_soa_lp_t *l, r128_x64_emit_t *e,
        R128_X64_SP_KMASK, and stencil builds its write mask after that.
        The rx0/rx1 update then waits until the final mask is known. */
     l->defer   = ds->tex_en && (at_on || ds->need_ck || sten);
-    l->dith_on = ds->dither && ds->dst_dt != 6;
+    l->dith_on = r128_jit_dith_on(ds);
     l->zquant  = z_on && (ds->z_wr || ds->zfn != 7);
     l->b_adv1  = -1;
     l->b_adv2  = -1;
@@ -1599,31 +1625,30 @@ r128_x64_soa_lp_color_pack(r128_x64_soa_lp_t *l)
     int                         dith_on = l->dith_on;
 
     if (ds->dst_dt == 6) {
-        r128_x64_soa_channel(e, 11, 1, 3, 0, 0); /* a          */
+        r128_x64_soa_channel(e, 11, 1, 3); /* a          */
         r128_x64_pslld(e, 11, 24);
-        r128_x64_soa_channel(e, 12, 1, 0, 0, 0); /* r          */
+        r128_x64_soa_channel(e, 12, 1, 0); /* r          */
         r128_x64_pslld(e, 12, 16);
         r128_x64_por(e, 11, 12);
-        r128_x64_soa_channel(e, 12, 1, 1, 0, 0); /* g          */
+        r128_x64_soa_channel(e, 12, 1, 1); /* g          */
         r128_x64_pslld(e, 12, 8);
         r128_x64_por(e, 11, 12);
-        r128_x64_soa_channel(e, 12, 1, 2, 0, 0); /* b          */
+        r128_x64_soa_channel(e, 12, 1, 2); /* b          */
         r128_x64_por(e, 11, 12);
         r128_x64_movaps_rr(e, 9, 11);
     } else if (ds->dst_dt == 3 || ds->dst_dt == 15) {
         /* Plain shading quantizes to bytes before the field shifts.
-           The 1555 alpha threshold uses bit seven without dithering;
-           4444 adds the full Bayer threshold to every channel. The
-           narrowed lanes use the common 16-bit masked store paths. */
+           Alpha is not dithered, 4444 not at all. The narrowed lanes
+           use the common 16-bit masked store paths. */
         int bits = ds->dst_dt == 3 ? 5 : 4;
 
-        r128_x64_soa_channel(e, 11, 1, 3,
-                             dith_on && ds->dst_dt == 15, e->soa_bay1);
+        r128_x64_soa_channel(e, 11, 1, 3);
         r128_x64_psrld(e, 11, ds->dst_dt == 3 ? 7 : 4);
         r128_x64_pslld(e, 11, bits * 3);
         for (int ch = 0; ch < 3; ch++) {
-            r128_x64_soa_channel(e, 12, 1, ch, dith_on, e->soa_bay1);
-            r128_x64_psrld(e, 12, 8 - bits);
+            r128_x64_soa_channel(e, 12, 1, ch);
+            r128_x64_soa_field(e, 12, bits, dith_on,
+                               ch == 1 ? e->soa_bay2 : e->soa_bay1);
             if (ch != 2)
                 r128_x64_pslld(e, 12, (2 - ch) * bits);
             r128_x64_por(e, 11, 12);
@@ -1631,15 +1656,15 @@ r128_x64_soa_lp_color_pack(r128_x64_soa_lp_t *l)
         r128_x64_movaps_rr(e, 9, 11);
         r128_x64_packusdw(e, 9, 9);
     } else {
-        r128_x64_soa_channel(e, 11, 1, 0, dith_on, e->soa_bay1);
-        r128_x64_psrld(e, 11, 3);
+        r128_x64_soa_channel(e, 11, 1, 0);
+        r128_x64_soa_field(e, 11, 5, dith_on, e->soa_bay1);
         r128_x64_pslld(e, 11, 11);
-        r128_x64_soa_channel(e, 12, 1, 1, dith_on, e->soa_bay2);
-        r128_x64_psrld(e, 12, 2);
+        r128_x64_soa_channel(e, 12, 1, 1);
+        r128_x64_soa_field(e, 12, 6, dith_on, e->soa_bay2);
         r128_x64_pslld(e, 12, 5);
         r128_x64_por(e, 11, 12);
-        r128_x64_soa_channel(e, 12, 1, 2, dith_on, e->soa_bay1);
-        r128_x64_psrld(e, 12, 3);
+        r128_x64_soa_channel(e, 12, 1, 2);
+        r128_x64_soa_field(e, 12, 5, dith_on, e->soa_bay1);
         r128_x64_por(e, 11, 12);
         r128_x64_movaps_rr(e, 9, 11);
         r128_x64_packusdw(e, 9, 9);

@@ -44,6 +44,7 @@ unsigned int   cpu_bus_timestamp_users;
 double         cpuclock   = 133333333.0;
 double         pci_timing = 4.0;
 cpu_state_t    cpu_state;
+vga_window_t   vga_window;
 monitor_t     *video_monitor_pending;
 uint8_t        edatlookup[4][4];
 dbcs_font_t   *fontdatksc5601;

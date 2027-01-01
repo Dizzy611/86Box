@@ -82,7 +82,7 @@
 #define CONFIG_TYPE_MASK    (CONFIG_DEP - 1)
 #define CONFIG_WARN_PERFORMANCE (32 << CONFIG_SHIFT)    /* UI warning on a performance-sensitive checkbox. */
 
-// #define CONFIG_ONBOARD    256      /* only avaialble on the on-board variant */
+// #define CONFIG_ONBOARD    256      /* only available on the on-board variant */
 // #define CONFIG_STANDALONE 257      /* not available on the on-board variant */
 
 enum {
@@ -176,6 +176,19 @@ typedef struct _device_config_ {
     const device_config_spinner_t    spinner;
     const device_config_selection_t  selection[64];
     const device_config_bios_t       bios[32];
+
+    /* For an option or a group that depends on the choice in another option before it, a
+       list or a CONFIG_BINARY: the name of that, and whether a value of it, as text, has a
+       use for this one. That is the number in decimal, or the internal name of a ROM. If
+       it has none, or the other option is not shown, neither is this one, and it keeps
+       its setting.
+       With fits, such a value does not go with every choice in this one. For a CONFIG_BIOS,
+       that is the internal name of a ROM, and the list only has those that fit. For a
+       CONFIG_FNAME, it is the name of a file. There is a warning if it does not fit, and
+       choosing one selects the value if it goes with only one. */
+    const char                      *depends_on;
+    int                            (*applies)(const char *value);
+    int                            (*fits)(const char *value, const char *choice);
 } device_config_t;
 
 typedef struct _device_ {

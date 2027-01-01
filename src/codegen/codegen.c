@@ -1027,6 +1027,20 @@ codegen_fpu_guard_stack(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32
     }
 }
 
+/* FLD and FSTP of an 80-bit operand: compiled only for a value the
+   conversion uops take (UOP_F80_FITS, UOP_DOUBLE_NORMAL), fits_reg holding 1;
+   the interpreter converts the others, and tags an extended denormal. */
+void
+codegen_fpu_guard_fits(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int fits_reg)
+{
+    int jump_uop;
+
+    codegen_accumulate_flush(ir);
+    jump_uop = uop_GUARD_JZ_DEST(ir, fits_reg, 1);
+    codegen_fpu_handover(ir, fetchdat, op_32, interp_pc, target_seg);
+    uop_set_jump_dest(ir, jump_uop);
+}
+
 /* FIST and FISTP: compiled only for lo < ST(0) < hi, which rounds into the
    integer's range in any rounding mode; a NaN (unordered), or a value at
    or past a bound, goes to the interpreter, which raises the invalid
@@ -1038,7 +1052,7 @@ codegen_fpu_guard_int_range(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, ui
     int jump_uop;
 
     codegen_accumulate_flush(ir);
-#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64
+#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64 || defined __loongarch_lp64
     uop_MOV_REG_PTR(ir, IREG_temp1_D, (void *) &bounds[0]);
     uop_MOV_REG_PTR(ir, IREG_temp2_D, (void *) &bounds[1]);
 #    ifdef CODEGEN_BACKEND_HAS_COLD_REGION
@@ -1293,7 +1307,7 @@ codegen_fetch_reach(const codeblock_t *block, uint32_t addr, int len, uint32_t *
   Other SMIs come from I/O, which the I/O handlers return for, or from
   memory-mapped stores (IOAPIC, LAPIC, OHCI on some chipsets), which
   compiled code takes at the block end, as before.*/
-#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64
+#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64 || defined __loongarch_lp64
 #    define codegen_smi_exits() is_gxm
 #else
 #    define codegen_smi_exits() 0
@@ -1820,6 +1834,7 @@ generate_call:
       unrolled copy repeats, so its event is not replayed*/
     codegen_timing_peek   = lock_illegal;
     codegen_timing_priced = 0;
+    codegen_timing_x87_pc = (fpu_softfloat ? fpu_state.cwd : cpu_state.npxc) & 0x300;
     codegen_timing_opcode(opcode, fetchdat, op_32, op_pc);
     codegen_timing_peek  = 0;
     codegen_op_priced    = codegen_timing_priced;

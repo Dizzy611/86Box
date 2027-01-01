@@ -426,8 +426,9 @@
   precision control: PE from the exact remainder, C1 when the result rounded
   up in magnitude (x87_divide_fast). Jump to ptr when the precision is 24 bits
   (imm) and the quotient is a single-precision midpoint or its single is not
-  normal, or when PE is raised and unmasked: those finish as the software
-  divide does. The control word is read from cpu_state: the uop is an order
+  normal, when it is 64 bits (imm) and the exact quotient is too near a
+  rounding boundary of either format to tell, or when PE is raised and
+  unmasked: those finish as the software divide does. The control word is read from cpu_state: the uop is an order
   barrier, so a loaded copy has been written back.*/
 #define UOP_FDIV_FLAGS_JSLOW_DEST (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | UOP_TYPE_PARAMS_POINTER | 0xd2 | UOP_TYPE_ORDER_BARRIER | UOP_TYPE_JUMP)
 /*UOP_FCOM_SIGNED_ZERO - as UOP_FCOM, except that src_reg_a = -0 against
@@ -461,7 +462,72 @@
   RC other than nearest and 24-bit precision (x87_add_rc.h)*/
 #define UOP_FADD_RC_S (UOP_TYPE_PARAMS_REGS | 0xdb)
 
-#define UOP_MAX     0xdc
+/*UOP_FLAGS_REBUILD_LBT - dest_reg = EFLAGS bits (subset of 0x8d5) computed via
+  LoongArch LBT instructions for the FLAGS_* op in imm_data[7:0], with
+  modifier bits LBT_FLAGS_SHIFT_GT1 / LBT_FLAGS_CARRY_ONLY
+  (CODEGEN_BACKEND_HAS_LBT_FLAGS)*/
+#define UOP_FLAGS_REBUILD_LBT (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xdc)
+
+#define LBT_FLAGS_OP_MASK    0xffu
+#define LBT_FLAGS_SHIFT_GT1  (1u << 8)
+#define LBT_FLAGS_CARRY_ONLY (1u << 9)
+
+/*UOP_SELECT - dest_reg = src_reg_a ? src_reg_b : src_reg_c. src_reg_a is L and
+  0 or 1, as UOP_CMP_SET and UOP_TEST_SET leave it; the others are all L, all D
+  or all Q*/
+#define UOP_SELECT (UOP_TYPE_PARAMS_REGS | 0xdd)
+
+/*The MMX shifts by a register. The count is the whole of src_reg_b (Q): one
+  past the element's width gives 0, or for UOP_PSRAx all sign bits*/
+/*UOP_PSLLW - (packed word) dest_reg = src_reg_a << src_reg_b*/
+#define UOP_PSLLW (UOP_TYPE_PARAMS_REGS | 0xde)
+/*UOP_PSLLD - (packed long) dest_reg = src_reg_a << src_reg_b*/
+#define UOP_PSLLD (UOP_TYPE_PARAMS_REGS | 0xdf)
+/*UOP_PSLLQ - (quad) dest_reg = src_reg_a << src_reg_b*/
+#define UOP_PSLLQ (UOP_TYPE_PARAMS_REGS | 0xe0)
+/*UOP_PSRAW - (packed signed word) dest_reg = src_reg_a >> src_reg_b*/
+#define UOP_PSRAW (UOP_TYPE_PARAMS_REGS | 0xe1)
+/*UOP_PSRAD - (packed signed long) dest_reg = src_reg_a >> src_reg_b*/
+#define UOP_PSRAD (UOP_TYPE_PARAMS_REGS | 0xe2)
+/*UOP_PSRLW - (packed word) dest_reg = src_reg_a >> src_reg_b*/
+#define UOP_PSRLW (UOP_TYPE_PARAMS_REGS | 0xe3)
+/*UOP_PSRLD - (packed long) dest_reg = src_reg_a >> src_reg_b*/
+#define UOP_PSRLD (UOP_TYPE_PARAMS_REGS | 0xe4)
+/*UOP_PSRLQ - (quad) dest_reg = src_reg_a >> src_reg_b*/
+#define UOP_PSRLQ (UOP_TYPE_PARAMS_REGS | 0xe5)
+
+/*A divide of src_reg_a (the low half) and src_reg_b (the high half) by
+  src_reg_c, all L; imm is the guest's operand size. At 32 the dividend is the
+  64 bits of both halves; at 8 and 16 it is src_reg_a alone, extended to 32
+  bits as src_reg_c is, and src_reg_b is not used*/
+/*UOP_UDIV - dest_reg = the unsigned quotient, which must be known to fit 32
+  bits (so the divisor is not 0)*/
+#define UOP_UDIV (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xe6)
+/*UOP_SDIV - dest_reg = the signed quotient, UOP_SDIV_FITS having said 1*/
+#define UOP_SDIV (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xe7)
+/*UOP_SDIV_FITS - dest_reg = 1 if the signed quotient's magnitude is below
+  2^(imm - 1), else 0: 0 for a divisor of 0, for a quotient that overflows and
+  for the one in range it leaves out, -2^(imm - 1)*/
+#define UOP_SDIV_FITS (UOP_TYPE_PARAMS_REGS | UOP_TYPE_PARAMS_IMM | 0xe8)
+
+/*The 80-bit extended format, its significand in a Q register and its sign and
+  exponent in a W one, and the doubles of the legacy x87 (x87_ops_conv.h)*/
+/*UOP_F80_FITS - dest_reg (L) = 1 if src_reg_a (Q), src_reg_b (W) is a zero, or
+  a normal number with a normal double's exponent, else 0*/
+#define UOP_F80_FITS (UOP_TYPE_PARAMS_REGS | 0xe9)
+/*UOP_F80_TO_DOUBLE - dest_reg (D) = src_reg_a (Q), src_reg_b (W) rounded to
+  nearest even whatever the RC, UOP_F80_FITS having said 1*/
+#define UOP_F80_TO_DOUBLE (UOP_TYPE_PARAMS_REGS | 0xea)
+/*UOP_DOUBLE_NORMAL - dest_reg (L) = 1 if src_reg_a (D) is a zero or a normal
+  number, else 0*/
+#define UOP_DOUBLE_NORMAL (UOP_TYPE_PARAMS_REGS | 0xeb)
+/*UOP_F80_MANT - dest_reg (Q) = the significand of src_reg_a (D) in the 80-bit
+  format, UOP_DOUBLE_NORMAL having said 1*/
+#define UOP_F80_MANT (UOP_TYPE_PARAMS_REGS | 0xec)
+/*UOP_F80_EXP - dest_reg (W) = the sign and exponent that go with it*/
+#define UOP_F80_EXP (UOP_TYPE_PARAMS_REGS | 0xed)
+
+#define UOP_MAX     0xee
 
 #define UOP_INVALID 0xff
 
@@ -480,6 +546,8 @@ typedef enum uop_cc_t {
     UOP_CC_NBE = 0x7,
     UOP_CC_S   = 0x8,
     UOP_CC_NS  = 0x9,
+    UOP_CC_P   = 0xa,
+    UOP_CC_NP  = 0xb,
     UOP_CC_L   = 0xc,
     UOP_CC_NL  = 0xd,
     UOP_CC_LE  = 0xe,
@@ -1048,6 +1116,9 @@ extern void codegen_fpu_guard_empty(ir_data_t *ir, uint32_t fetchdat, uint32_t o
    (codegen_ops_fpu_sf.c) */
 extern int  codegen_fpu_sf(codeblock_t *block, ir_data_t *ir, int (*handler)(uint32_t fetchdat), uint32_t fetchdat, x86seg *target_seg, uint32_t pc);
 extern void codegen_fpu_guard_stack(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int regs);
+/* Unless fits_reg holds 1, the interpreter's version, which does the whole
+   instruction again, then the block ends */
+extern void codegen_fpu_guard_fits(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int fits_reg);
 /* FIST/FISTP of a value that may not fit: the interpreter's version */
 extern void codegen_fpu_guard_int_range(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, const double *bounds);
 extern void codegen_fpu_guard_int_indefinite(ir_data_t *ir, uint32_t fetchdat, uint32_t op_32, uint32_t interp_pc, x86seg *target_seg, int src_reg, uint32_t indefinite);
@@ -1090,7 +1161,7 @@ extern void codegen_fpu_record_pointers(ir_data_t *ir);
 #define uop_CALL_FUNC(ir, p)                                     uop_gen_pointer(UOP_CALL_FUNC, ir, p)
 #define uop_CALL_FUNC_RESULT(ir, dst_reg, p)                     uop_gen_reg_dst_pointer(UOP_CALL_FUNC_RESULT, ir, dst_reg, p)
 #define uop_CALL_FUNC_ORDERED(ir, p)                             uop_gen_pointer(UOP_CALL_FUNC_ORDERED, ir, p)
-#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64
+#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64 || defined __loongarch_lp64
 #define uop_CALL_FUNC_RESULT_ORDERED(ir, dst_reg, p)             uop_gen_reg_dst_pointer(UOP_CALL_FUNC_RESULT_ORDERED, ir, dst_reg, p)
 #else
 /*Only the arm64 and x86-64 backends keep the cached registers across a C call*/
@@ -1152,7 +1223,7 @@ extern void codegen_fpu_record_pointers(ir_data_t *ir);
   would on the exit path only (codegen_exit_cycles): imm_data2 of the uop, or
   codegen_exit_on_one after a helper. The path that goes on leaves the cycles
   to the next flush.*/
-#if defined __aarch64__ || defined _M_ARM64
+#if defined __aarch64__ || defined _M_ARM64 || defined __loongarch_lp64
 #define uop_FP_ENTER_NOWAIT(ir)                             \
     do {                                                    \
         if (!codegen_fpu_entered) {                         \
@@ -1348,6 +1419,26 @@ extern void codegen_fpu_record_pointers(ir_data_t *ir);
 #define uop_TEST_JS_DEST(ir, src_reg)                                    uop_gen_reg_src1(UOP_TEST_JS_DEST, ir, src_reg)
 #define uop_CMP_SET(ir, dst_reg, src_reg_a, src_reg_b, cc)               uop_gen_reg_dst_src2_imm(UOP_CMP_SET, ir, dst_reg, src_reg_a, src_reg_b, cc)
 #define uop_TEST_SET(ir, dst_reg, src_reg, cc)                           uop_gen_reg_dst_src1_imm(UOP_TEST_SET, ir, dst_reg, src_reg, cc)
+#define uop_FLAGS_REBUILD_LBT_1(ir, dst_reg, src_a, imm)                 uop_gen_reg_dst_src1_imm(UOP_FLAGS_REBUILD_LBT, ir, dst_reg, src_a, imm)
+#define uop_FLAGS_REBUILD_LBT_2(ir, dst_reg, src_a, src_b, imm)          uop_gen_reg_dst_src2_imm(UOP_FLAGS_REBUILD_LBT, ir, dst_reg, src_a, src_b, imm)
+#define uop_FLAGS_REBUILD_LBT_3(ir, dst_reg, src_a, src_b, src_c, imm)   uop_gen_reg_dst_src3_imm(UOP_FLAGS_REBUILD_LBT, ir, dst_reg, src_a, src_b, src_c, imm)
+#define uop_SELECT(ir, dst_reg, src_reg_a, src_reg_b, src_reg_c)         uop_gen_reg_dst_src3(UOP_SELECT, ir, dst_reg, src_reg_a, src_reg_b, src_reg_c)
+#define uop_UDIV(ir, dst_reg, lo_reg, hi_reg, den_reg, size)             uop_gen_reg_dst_src3_imm(UOP_UDIV, ir, dst_reg, lo_reg, hi_reg, den_reg, size)
+#define uop_SDIV(ir, dst_reg, lo_reg, hi_reg, den_reg, size)             uop_gen_reg_dst_src3_imm(UOP_SDIV, ir, dst_reg, lo_reg, hi_reg, den_reg, size)
+#define uop_SDIV_FITS(ir, dst_reg, lo_reg, hi_reg, den_reg, size)        uop_gen_reg_dst_src3_imm(UOP_SDIV_FITS, ir, dst_reg, lo_reg, hi_reg, den_reg, size)
+#define uop_F80_FITS(ir, dst_reg, mant_reg, exp_reg)                     uop_gen_reg_dst_src2(UOP_F80_FITS, ir, dst_reg, mant_reg, exp_reg)
+#define uop_F80_TO_DOUBLE(ir, dst_reg, mant_reg, exp_reg)                uop_gen_reg_dst_src2(UOP_F80_TO_DOUBLE, ir, dst_reg, mant_reg, exp_reg)
+#define uop_DOUBLE_NORMAL(ir, dst_reg, src_reg)                          uop_gen_reg_dst_src1(UOP_DOUBLE_NORMAL, ir, dst_reg, src_reg)
+#define uop_F80_MANT(ir, dst_reg, src_reg)                               uop_gen_reg_dst_src1(UOP_F80_MANT, ir, dst_reg, src_reg)
+#define uop_F80_EXP(ir, dst_reg, src_reg)                                uop_gen_reg_dst_src1(UOP_F80_EXP, ir, dst_reg, src_reg)
+#define uop_PSLLW(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSLLW, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSLLD(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSLLD, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSLLQ(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSLLQ, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSRAW(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSRAW, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSRAD(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSRAD, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSRLW(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSRLW, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSRLD(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSRLD, ir, dst_reg, src_reg_a, src_reg_b)
+#define uop_PSRLQ(ir, dst_reg, src_reg_a, src_reg_b)                     uop_gen_reg_dst_src2(UOP_PSRLQ, ir, dst_reg, src_reg_a, src_reg_b)
 #define uop_BSWAP(ir, dst_reg, src_reg)                                  uop_gen_reg_dst_src1(UOP_BSWAP, ir, dst_reg, src_reg)
 #define uop_IMUL(ir, dst_reg, src_reg_a, src_reg_b)                      uop_gen_reg_dst_src2(UOP_IMUL, ir, dst_reg, src_reg_a, src_reg_b)
 #define uop_IMUL_OV(ir, dst_reg, src_reg_a, src_reg_b)                   uop_gen_reg_dst_src2(UOP_IMUL_OV, ir, dst_reg, src_reg_a, src_reg_b)

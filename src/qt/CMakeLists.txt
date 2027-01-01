@@ -238,6 +238,8 @@ add_library(ui STATIC
     qt_deviceconfig.ui
     qt_couriersettings.cpp
     qt_couriersettings.hpp
+    qt_deviceconfig_depends.cpp
+    qt_deviceconfig_depends.hpp
     qt_deviceconfig_pc98_118.cpp
     qt_deviceconfig_pc98_118.hpp
     qt_joystickconfiguration.cpp
@@ -509,6 +511,7 @@ if (LIBRASHADER)
 endif()
 
 if(WIN32)
+    target_link_libraries(ui PRIVATE setupapi)
     if(STATIC_BUILD)
         # needed for static builds
         if(TARGET Qt${QT_MAJOR}::QModernWindowsStylePlugin)
@@ -532,7 +535,7 @@ if(WIN32)
             # Windows builds must import it explicitly, like the native QPA.
             target_link_libraries(plat PRIVATE Qt${QT_MAJOR}::QOffscreenIntegrationPlugin)
         endif()
-    else()
+    elseif(WINDOWS_PORTABLE_INSTALL)
         if(USE_QT6)
             install(CODE "
                 get_filename_component(CMAKE_INSTALL_PREFIX_ABSOLUTE \${CMAKE_INSTALL_PREFIX} ABSOLUTE)
@@ -815,4 +818,24 @@ if(BUILD_TESTING)
         endif()
     endif()
     add_test(NAME PC98_118_DeviceConfig COMMAND pc98_118_deviceconfig_tests)
+
+    add_executable(deviceconfig_depends_tests
+        ../../tests/qt/deviceconfig_depends_test.cpp
+        qt_deviceconfig_depends.cpp qt_deviceconfig_depends.hpp
+        qt_filefield.cpp qt_filefield.hpp qt_filefield.ui
+    )
+    target_include_directories(deviceconfig_depends_tests PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_link_libraries(deviceconfig_depends_tests PRIVATE Qt${QT_MAJOR}::Widgets)
+    if(QT_STATIC)
+        if(USE_QT6)
+            qt_import_plugins(deviceconfig_depends_tests INCLUDE Qt6::QOffscreenIntegrationPlugin)
+        else()
+            qt5_import_plugins(deviceconfig_depends_tests INCLUDE Qt5::QOffscreenIntegrationPlugin)
+        endif()
+    endif()
+    add_test(NAME DeviceConfig_Depends COMMAND deviceconfig_depends_tests)
 endif()

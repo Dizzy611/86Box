@@ -132,7 +132,7 @@ static int
 duplicate_flags_read(ir_data_t *ir, uop_t *uop, const codegen_flags_read_t *rd)
 {
     if ((rd->producer >= 0) && (rd->producer < codegen_unroll_start)) {
-#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64
+#if defined __aarch64__ || defined _M_ARM64 || defined __amd64__ || defined _M_X64 || defined __loongarch_lp64
         const uint32_t type = UOP_CALL_FUNC_RESULT_ORDERED;
 #else
         const uint32_t type = UOP_CALL_FUNC_RESULT;
@@ -689,6 +689,8 @@ codegen_flags_dead_pass(ir_data_t *ir, int unroll_start, int unroll_end)
                 bit = N_FLAG;
             else if (uop->p == (void *) jit_PF_SET)
                 bit = P_FLAG;
+            else if (uop->p == (void *) jit_BE_SET)
+                bit = C_FLAG | Z_FLAG;
             else
                 continue;
             flags_site_add(c, c + 1, FLAGS_SITE_READ, bit);

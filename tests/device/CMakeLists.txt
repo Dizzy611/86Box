@@ -18,13 +18,47 @@ if(BUILD_TESTING)
         ${PROJECT_BINARY_DIR}/src/include
     )
     add_test(NAME usb_hub_reset COMMAND usb_hub_reset_tests)
+
+    add_executable(port_6x_failsafe_tests port_6x_failsafe_test.c)
+    target_include_directories(port_6x_failsafe_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME port_6x_failsafe COMMAND port_6x_failsafe_tests)
+endif()
+
+# Relies on the linker leaving out the parts of pit.c it does not call
+if(BUILD_TESTING AND NOT WIN32)
+    add_executable(pit_tests
+        pit_test.c
+        ../../src/timer.c
+    )
+    target_include_directories(pit_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_compile_options(pit_tests PRIVATE
+        $<$<COMPILE_LANG_AND_ID:C,GNU,Clang,AppleClang>:-ffunction-sections;-fdata-sections>
+    )
+    target_link_options(pit_tests PRIVATE
+        $<$<PLATFORM_ID:Darwin>:-Wl,-dead_strip>
+        $<$<AND:$<NOT:$<PLATFORM_ID:Darwin>>,$<C_COMPILER_ID:GNU,Clang>>:-Wl,--gc-sections>
+    )
+    if(UNIX)
+        target_link_libraries(pit_tests PRIVATE m)
+    endif()
+    add_test(NAME pit COMMAND pit_tests)
 endif()
 
 if(BUILD_TESTING)
     add_subdirectory(pc98)
     add_executable(cartridge_tests
         cartridge_test.cpp
-        ../../src/device/cartridge.c
+        ../../src/device/cart_media.c
+        ../../src/device/cart_mindset.c
+        ../../src/device/cart_pcjr.c
     )
 
     target_include_directories(cartridge_tests PRIVATE
@@ -174,6 +208,17 @@ if(BUILD_TESTING)
 endif()
 
 if(BUILD_TESTING)
+    add_executable(serial_board_mca_tests
+        serial_board_mca_test.c
+    )
+    target_include_directories(serial_board_mca_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME serial_board_mca COMMAND serial_board_mca_tests)
+endif()
+
+if(BUILD_TESTING)
     add_executable(ibm_pc700_power_tests
         ibm_pc700_power_test.cpp
         ../../src/device/ibm_pc700_power.c
@@ -187,6 +232,32 @@ if(BUILD_TESTING)
 
     include(GoogleTest)
     gtest_discover_tests(ibm_pc700_power_tests)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(nand_tests nand_test.c)
+    target_compile_definitions(nand_tests PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE64_SOURCE=1)
+    target_include_directories(nand_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    target_link_libraries(nand_tests PRIVATE minivhd)
+    add_test(NAME nand COMMAND nand_tests)
+endif()
+
+if(BUILD_TESTING)
+    foreach(DOC_TEST diskonchip isarom)
+        add_executable(${DOC_TEST}_tests ${DOC_TEST}_test.c)
+        target_compile_definitions(${DOC_TEST}_tests PRIVATE _FILE_OFFSET_BITS=64 _LARGEFILE64_SOURCE=1)
+        target_include_directories(${DOC_TEST}_tests PRIVATE
+            ${PROJECT_SOURCE_DIR}/src/include
+            ${PROJECT_SOURCE_DIR}/src/cpu
+            ${PROJECT_BINARY_DIR}/src/include
+        )
+        target_link_libraries(${DOC_TEST}_tests PRIVATE minivhd)
+        add_test(NAME ${DOC_TEST} COMMAND ${DOC_TEST}_tests)
+    endforeach()
 endif()
 
 add_subdirectory(modem)

@@ -576,6 +576,11 @@ class TrackPointLine(unittest.TestCase):
         self.put(m, 0x64, 0xA8)  # enable the AUX port
         self.put(m, 0x64, 0x60)
         self.put(m, 0x60, 0x44)  # no IRQ1/IRQ12, both clocks on
+        for _ in range(5):  # the devices' power-on AAh bytes come out now
+            m.req("step 2")
+            while m.inb(0x64) & 1:
+                m.inb(0x60)
+                m.req("step 2")
         return m
 
     def aux(self, m, *cmd):

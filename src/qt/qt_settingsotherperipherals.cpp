@@ -204,6 +204,11 @@ SettingsOtherPeripherals::SettingsOtherPeripherals(QWidget *parent)
 {
     ui->setupUi(this);
 
+    /* Give checkbox-only rows the same height as rows with a Configure button. */
+    const int rowHeight = ui->horizontalLayoutUT->sizeHint().height();
+    for (int row = 1; row < ui->gridLayout->rowCount(); ++row)
+        ui->gridLayout->setRowMinimumHeight(row, rowHeight);
+
     /* Memory expansion cards: one shared set of four slots, fed from the
        ISA board list (isamem) on ISA machines and from the MCA board list
        (mcamem) on MCA machines. */
@@ -469,7 +474,9 @@ SettingsOtherPeripherals::onCurrentMachineChanged(int machineId)
         if (device_is_valid(card.dev, machineId)) {
             for (uint8_t i = 0; i < ISAROM_MAX; ++i) {
                 int row = isarom_rows[i].add(card.name, card.id);
-                scIsaRomCard[i]->addDevice(card.dev, card.name);
+                /* Without the device: its lists of ROMs are what a chip on the card can
+                   have on it, and no other names for the card. */
+                scIsaRomCard[i]->addDevice(nullptr, card.name);
 
                 if (card.id == preferredRomCards[i])
                     isarom_selectedRows[i] = row - isarom_removeRows_[i];

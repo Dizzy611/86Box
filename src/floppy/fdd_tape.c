@@ -1335,6 +1335,25 @@ tape_sector_offset(int track, int side, int sector, uint32_t *offset)
     return 1;
 }
 
+/* The data rate of the controller in kbps, from the code it gives. */
+static int
+tape_data_rate(const fdd_drive_t *drv)
+{
+    switch (drv->ctrl->get_bit_rate(drv->ctrl_priv)) {
+        default:
+        case 0:
+            return 500;
+        case 1:
+            return 300;
+        case 1 | 4:
+            return 2000;
+        case 2:
+            return 250;
+        case 3:
+            return 1000;
+    }
+}
+
 /* Interval between STEP pulses, from the controller's SPECIFY and data
    rate. QIC-117 hosts program this to TSTEP, nominally 2 ms. The SPECIFY
    step rate is in milliseconds that scale inversely with the data rate, so
@@ -1349,18 +1368,10 @@ tape_step_interval_us(void *priv)
 {
     fdd_drive_t *drv = (fdd_drive_t *) priv;
 
-    int srt;
-    int bit_rate;
-
     if (drv->ctrl == NULL)
         return 2000;
 
-    srt      = drv->xfer.step_rate;
-    bit_rate = drv->ctrl->get_bit_rate(drv->ctrl_priv);
-    if (bit_rate <= 0)
-        bit_rate = 500;
-
-    return ((16 - srt) * 1000000) / bit_rate;
+    return ((16 - drv->xfer.step_rate) * 1000000) / tape_data_rate(drv);
 }
 
 /*
@@ -1445,10 +1456,7 @@ tape_byte_period(void *priv)
 {
     fdd_drive_t *drv = (fdd_drive_t *) priv;
 
-    int kbps = (drv->ctrl != NULL) ? drv->ctrl->get_bit_rate(drv->ctrl_priv) : 500;
-
-    if (kbps <= 0)
-        kbps = 500;
+    const int kbps = (drv->ctrl != NULL) ? tape_data_rate(drv) : 500;
 
     /* Eight bits to the byte: microseconds per byte = 8000 / kbps. */
     return (8000ULL * TIMER_USEC) / (uint64_t) kbps;
@@ -2132,7 +2140,8 @@ fdd_tape_eject(void)
 void
 fdd_tape_load(const char *fn)
 {
-    FILE *fp;
+    FILE       *fp;
+    const char *path = fn;
 
     tape_image_release();
 
@@ -2198,9 +2207,10 @@ fdd_tape_load(const char *fn)
     if (tape.attached)
         drv->writeprot = tape.readonly;
 
-    /* Keep the owning entry in step with what is actually in the drive. */
+    /* Keep the owning entry in step with what is actually in the drive. The
+       prefix stays, so the image comes back write-protected. */
     if (tape_entry >= 0) {
-        strncpy(tape_drives[tape_entry].image_path, fn, MAX_IMAGE_PATH_LEN - 1);
+        strncpy(tape_drives[tape_entry].image_path, path, MAX_IMAGE_PATH_LEN - 1);
         tape_drives[tape_entry].image_path[MAX_IMAGE_PATH_LEN - 1] = 0x00;
         tape_drives[tape_entry].read_only = tape.readonly;
     }
@@ -2309,7 +2319,7 @@ fdd_tape_init(void)
 
     char fn[MAX_IMAGE_PATH_LEN + 8];
 
-    if (tape_drives[tape_entry].read_only)
+    if (tape_drives[tape_entry].read_only && (strstr(tape_drives[tape_entry].image_path, "wp://") != tape_drives[tape_entry].image_path))
         snprintf(fn, sizeof(fn), "wp://%s", tape_drives[tape_entry].image_path);
     else
         snprintf(fn, sizeof(fn), "%s", tape_drives[tape_entry].image_path);

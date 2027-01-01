@@ -36,11 +36,13 @@ enum {
     UPD7220_SR_LPEN   = 0x80
 };
 
-/* Per-instance options for boards that differ from the manual's timing. */
+/* Per-instance board options. */
 enum {
     /* DMA requests are not held off in the vertical front porch and VSYNC, so
      * flashless DMA runs in every vertical blank line. */
-    UPD7220_OPT_DMA_ALL_VBLANK = 0x01
+    UPD7220_OPT_DMA_ALL_VBLANK = 0x01,
+    /* The unused high nibble of CURD byte 3 reads high on the PC-98 graphics GDC. */
+    UPD7220_OPT_CURD_HIGH      = 0x02
 };
 
 typedef uint16_t (*upd7220_vram_read_cb)(void *opaque, uint32_t word_addr);
@@ -75,6 +77,20 @@ typedef struct upd7220_figs_t {
     uint16_t d2;
     uint16_t dm;
 } upd7220_figs_t;
+
+enum { UPD7220_ROM_SIZE = 256 };
+
+typedef struct upd7220_sequencer_t {
+    uint8_t roa;       /* control store address, zero when idle */
+    uint8_t acc;
+    uint8_t bus;
+    uint8_t steps;     /* bound internal loops between external events */
+    uint8_t dma;       /* DMOD has selected the DMA pins */
+    uint8_t lanes;     /* PTNL/H loaded by FIFO strobes */
+    uint8_t reading;
+    uint8_t read_wait; /* wait for the memory arbiter to fill DBIN */
+    uint8_t next_row;  /* character row continuation */
+} upd7220_sequencer_t;
 
 typedef struct upd7220_t {
     upd7220_model_t           model;
@@ -111,6 +127,7 @@ typedef struct upd7220_t {
     uint16_t       mask;
     uint16_t       wmask;         /* uPD72020 static write mask */
     uint8_t        wmask_control; /* WMASK P3 */
+    uint8_t        curs_high;     /* 72020 CURS P3 bits outside the address bus */
     uint16_t       pitch;
     uint32_t       ead;
     uint32_t       lad;
@@ -193,13 +210,18 @@ typedef struct upd7220_t {
      * engine runs, leaving the input FIFO available to the host. */
     uint8_t  work_kind;
     uint8_t  work_dir;
-    uint8_t  work_side;
-    uint8_t  work_pattern_index;
     uint16_t work_data;
     uint32_t work_index;
     uint32_t work_row;
     int32_t  work_error;
-    int32_t  work_arc_d;
+    uint16_t work_arc_d1;
+    uint16_t work_arc_d2;
+
+    uint16_t            dbin; /* VRAM input latch, retained between commands */
+    upd7220_sequencer_t seq;
+    /* Keep the control store across reset. A zero entry word selects the
+     * high-level command processor. Must remain last. */
+    uint16_t control[UPD7220_ROM_SIZE / 2];
 } upd7220_t;
 
 void upd7220_init(upd7220_t *gdc, upd7220_model_t model, void *opaque,
@@ -207,6 +229,10 @@ void upd7220_init(upd7220_t *gdc, upd7220_model_t model, void *opaque,
 void upd7220_reset(upd7220_t *gdc);
 /* UPD7220_OPT_* bits. They survive upd7220_reset(). */
 void upd7220_set_options(upd7220_t *gdc, unsigned options);
+
+/* Install the verified 128 x 14-bit ROM after init/reset. Failure leaves
+ * the control store intact. Pass NULL and zero for high-level emulation. */
+bool upd7220_set_microcode(upd7220_t *gdc, const uint8_t *rom, size_t size);
 
 /* offset 0 = parameter/status; offset 1 = command/FIFO data */
 void    upd7220_write(upd7220_t *gdc, unsigned offset, uint8_t data);

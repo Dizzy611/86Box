@@ -1,6 +1,6 @@
 86Box tests and benchmarks
 =========================
-Last updated: 2026-12-29
+Last updated: 2026-12-30 (UTC)
 
 ## Overview
 
@@ -12,8 +12,9 @@ require a running guest and the corresponding firmware.
 
 The [development preset](../CMakePresets.json) uses Ninja. Install the
 normal 86Box build dependencies and GoogleTest with its CMake package
-(`GTestConfig.cmake`). The [Linux regression workflow](../.github/workflows/tests.yml)
-lists the packages used in CI.
+(`GTestConfig.cmake`). The [regression workflow](../.github/workflows/tests.yml)
+lists the Linux packages and uses the [MSYS2 setup action](../.github/actions/setup-msys2/action.yml)
+on Windows.
 
 For a quick check of the NEC display controllers, build just two targets.
 
@@ -30,15 +31,20 @@ to list tests, or add `-N` to a filtered command to preview the selection.
 Build the relevant targets first so that CTest can list individual
 GoogleTest cases. An unbuilt executable may appear as `*_NOT_BUILT`.
 
-### Run the Linux regression set
+### Run the Linux and Windows regression sets
 
-With the configuration above, the [CI job](../.github/workflows/tests.yml)
-also builds the CPU timing tests and two Qt tests outside `tests/all`.
-It builds the available Rage 128 harnesses and leaves their longer runs
+With the configuration above, the [CI jobs](../.github/workflows/tests.yml)
+also build the CPU timing tests and two Qt tests outside `tests/all`.
+They build the available Rage 128 harnesses and leave their longer runs
 to developers.
 
+On Windows, use a UCRT64 shell with `mingw-w64-ucrt-x86_64-gtest` and
+`mingw-w64-ucrt-x86_64-python` installed. Add `-DSTATIC_BUILD=OFF` to the
+configure command to use shared Qt 6. Omit `--parallel 4` below to run the
+tests serially as in the Windows job.
+
 ```sh
-cmake --build build --target tests/all src/cpu/tests/all debugger_commands_tests pc98_118_deviceconfig_tests -- -k 0
+cmake --build build --target tests/all src/cpu/tests/all debugger_commands_tests pc98_118_deviceconfig_tests deviceconfig_depends_tests -- -k 0
 QT_QPA_PLATFORM=offscreen ctest --test-dir build --parallel 4 --output-on-failure --no-tests=error -E '^Rage128\.'
 ```
 
@@ -67,7 +73,7 @@ After building the regression set, run the PC-98 tests and shared controller
 tests from the top-level build.
 
 ```sh
-ctest --test-dir build --output-on-failure --no-tests=error -R '^(pc98_|PC98_118_DeviceConfig$|Upd7220$|sc98$|wd33c93b$)'
+ctest --test-dir build --output-on-failure --no-tests=error -R '^(pc98_|PC98_118_DeviceConfig$|Upd7220$|sc98$|wd33c9x$)'
 ```
 
 | Area | CTest names |
@@ -77,7 +83,7 @@ ctest --test-dir build --output-on-failure --no-tests=error -R '^(pc98_|PC98_118
 | [CPU bus](cpu/pc98/CMakeLists.txt), [DMA](dma/pc98/CMakeLists.txt) and [mouse](device/pc98/CMakeLists.txt) | `pc98_cpu_bus`, `pc98_dma`, `pc98_dma_rewrite`, `pc98_mouse` |
 | [Floppy controller](floppy/pc98/CMakeLists.txt), [drive lifecycle](floppy/lifecycle/CMakeLists.txt) and [D88](floppy/d88/CMakeLists.txt) | `pc98_floppy`, `pc98_floppy_dma`, `pc98_vx_external`, `pc98_floppy_lifecycle`, `pc98_d88` |
 | [SASI configuration](config/pc98/CMakeLists.txt), [disks and IDE](disk/pc98/CMakeLists.txt) | `pc98_sasi_config`, `pc98_disk`, `pc98_ide_channels` |
-| [PC-9801-55](scsi/pc98/CMakeLists.txt) and [SC-98II](#wd33c93b-controller-and-sc-98ii-adapter) | `pc98_scsi`, `sc98`, `wd33c93b` |
+| [PC-9801-55](scsi/pc98/CMakeLists.txt) and [SC-98II](#wd33c93b-controller-and-sc-98ii-adapter) | `pc98_scsi`, `sc98`, `wd33c9x` |
 | [Graphics and window accelerators](video/pc98/CMakeLists.txt) | `pc98_graphics`, `pc98_wab_cirrus`, `pc98_ga1280a` |
 | [Sound](sound/pc98/CMakeLists.txt), [PC-9801-118](sound/pc98_118/CMakeLists.txt) and [MPU](sound/mpu_pc98/CMakeLists.txt) | `pc98_sound`, `pc98_118`, `PC98_118_DeviceConfig` (Qt), `pc98_mpu` |
 
@@ -89,9 +95,49 @@ CMake registers `pc98_bios_patch_sasi_rom` only when
 
 `Upd7220` checks model-specific reset, cursor and write-mask behaviour,
 extended addressing, external sync and dual-port VRAM timing. Its fill
-and DMA rate checks use measurements from the EC 1834 COL. The separate
+and DMA rate checks use measurements from the EC 1834 COL. It also
+checks what an area drawing leaves in the FIGS registers, as seen on
+the real EC 1834 and on a real uPD72020. The separate
 `pc98_graphics` test checks both GDCs for each PC-98 model, along with
-the character generator, EGC and PEGC.
+the character generator, EGC and PEGC. It compares vector and arc cursor
+masks with uPD72020 measurements, covering 14-bit wraparound and the order
+of the D1 and D2 updates. It also checks that an arc with DM omitted
+writes only its last dot when DC is `0x3fff`.
+
+#### Optional uPD7220 and uPD7220A microcode
+
+In **Settings > Display**, click **Configure** beside the internal video
+adapter and enable **Use GDC microcode**. This option defaults
+to off. It applies to the EC 1834 COL and to both GDCs on the PC-9801VX and
+DA. Boards with a uPD72020 always use the high-level processor.
+
+Supply your own `roms/video/upd7220/upd7220.bin` (256 bytes, 128 little-endian
+14-bit words). Both chips require CRC32 `b984efea`. If the file is missing,
+has the wrong length or fails validation, 86Box logs the failure and uses
+the high-level processor. The ROM drives command dispatch, register loads, FIFO
+readback, drawing and transfer sequencing, and display partition latching.
+The memory arbiter, DMA handshakes and drawing arithmetic remain shared.
+SCROLL runs at the board's latch point. Readback strobes are grouped by
+memory cycle. These timings are approximate.
+
+The default tests use small synthetic programs to check switching, routing,
+SCROLL return, reset and fallback. For the extra ROM checks, set
+`UPD7220_TEST_ROM` to an absolute file path. This enables microcode for
+both chip models in `Upd7220`, the COL display and DMA tests, and the
+PC-98 graphics fixtures. The mapping test checks both PC-98 GDCs after
+reset. Without a dump it checks fallback using a synthetic ROM with a
+valid layout and an unrecognized CRC32.
+
+Checks for reserved commands cover the paths selected by this ROM.
+For example, `A8h` returns two bytes per word in both the ROM and
+high-level paths. This has not been verified on a physical uPD7220 or
+uPD7220A.
+
+```sh
+cmake --build build --target vid_upd7220_tests vid_ec1834_col_tests pc98_graphics_tests pc98_video_mapping_tests
+UPD7220_TEST_ROM="$PWD/roms/video/upd7220/upd7220.bin" \
+  ctest --test-dir build -R '^(Upd7220|EC1834[.]COL|pc98_graphics|pc98_video_mapping)$' --output-on-failure --no-tests=error
+```
 
 To build the [PC-98 graphics tests](video/pc98/CMakeLists.txt) on their
 own without Qt or GoogleTest, use a separate build directory.
@@ -109,7 +155,8 @@ ctest --test-dir build/pc98-video --output-on-failure --no-tests=error
 | [x87](cpu/CMakeLists.txt) | `x87_f2xm1_tests`, `x87_underflow_tests`, `x87_8087_status_tests` |
 | [CPU timing](../src/cpu/tests/CMakeLists.txt) | `timing-regression`, `timing-pairs`, `throughput-control`, `k5-` |
 | [Intel 386EX DMA](chipset/CMakeLists.txt) | `Intel386EX.DMA` |
-| [Memory mapping and threaded access](mem/CMakeLists.txt) | `remap_top_test`, `row_boundary_test`, `phys_read_thread_test`, `phys_write_thread_test` |
+| [TS-3x00 boards](machine/ts3x00/CMakeLists.txt) | `ts3100_rom_card`, `ts3x00_socket` |
+| [Memory mapping and threaded access](mem/CMakeLists.txt) | `remap_top_test`, `row_boundary_test`, `phys_read_thread_test`, `phys_write_thread_test`, `written_over_page_test` |
 | [ISA memory cards](device/CMakeLists.txt) | `isamem_sixpak286`, `isamem_iab`, `isamem_iab_glue`, `isamem_everex`, `isamem_ec1834` |
 
 ### Dynarec SMC reuse tracking
@@ -149,10 +196,13 @@ Build `isamem_ec1834_tests` with `BUILD_TESTING=ON`, then run `ctest --test-dir 
 | Area | CMake target | CTest name or prefix |
 | --- | --- | --- |
 | [Hard disk images](disk/README.md) | `hdd_image_tests` | `HddImage`, `Qcow2` |
+| [DiskOnChip images](disk/CMakeLists.txt) | `diskonchip_image_tests` | `diskonchip_image` |
 | [Removable disks and MO](disk/removable/CMakeLists.txt) | `removable_disk_tests` | `removable_disk` |
 | [PCE, SCP and KryoFlux images](floppy/pce/CMakeLists.txt) | `pce_floppy_tests` | `pce_floppy` |
 | [ImageDisk](floppy/imd/CMakeLists.txt) | `fdd_imd_tests` | `fdd_imd` |
+| [Floppy tape](floppy/tape/CMakeLists.txt) | `fdd_tape_tests` | `fdd_tape` |
 | [NSC floppy controller](floppy/nsc/CMakeLists.txt) | `nsc_fdc_tests` | `nsc_fdc` |
+| [SCSI tape](scsi/tape/CMakeLists.txt), not on Windows | `scsi_tape_tests` | `scsi_tape` |
 | [Adaptec AIC-6360](../doc/hardware/aic6360.md) | `aic6360_tests` | `Aic6360.` |
 
 ### QCOW2 disk images
@@ -175,12 +225,12 @@ The tests replay the port sequences of the EC 1834 BIOS of 9 December 1988 on th
 
 ### WD33C93B controller and SC-98II adapter
 
-Build `wd33c93b_tests` and `sc98_tests` from the top-level project or
-configure their [controller](scsi/wd33c93b/CMakeLists.txt) and
+Build `wd33c9x_tests` and `sc98_tests` from the top-level project or
+configure their [controller](scsi/wd33c9x/CMakeLists.txt) and
 [board](scsi/sc98/CMakeLists.txt) directories separately. In the top-level
-build, run both with `ctest --test-dir build -R '^(wd33c93b|sc98)$' --output-on-failure`.
+build, run both with `ctest --test-dir build -R '^(wd33c9x|sc98)$' --output-on-failure`.
 
-The [WD33C93B tests](scsi/wd33c93b_test.c) check fast synchronous transfer
+The [WD33C93B tests](scsi/wd33c9x_test.c) check fast synchronous transfer
 timing, the latched RAF and revision values, protocol errors, FFE direction
 and 12-byte FIFO draining. They also check Set IDI, Identify/tag/tag-ID
 wire order and the Select-without-ATN command-phase status (`8Ah`).
@@ -303,7 +353,9 @@ its neighbours, display memory, the changed pages, the latches, the bus time
 and the rest of `svga_t`. They are for optimisation work, which must not
 change any of these; they keep the quirks of the copies and are not a hardware
 reference. A change of behaviour that is intended has to be made in the copy
-as well. `--seed`, `--cases` and `--only` widen or narrow a run, and a failure
+as well. A quarter of the memory cases write straight to display memory, as
+compiled code does, where `svga_window_set()` allows it. `--seed`, `--cases`
+and `--only` widen or narrow a run, and a failure
 prints the state it happened in.
 
 `svga_render_benchmark` is built on request
@@ -361,7 +413,7 @@ analog monitor voltages or replace end-to-end display testing.
 after a palette-cache upload has left a different source and accumulator
 state. It checks CI8 output pixels and byte, word and dword register writes.
 
-### 3dfx Voodoo LOD log2
+### 3dfx Voodoo LOD log2 and recompiler
 
 Build `voodoo_lod_log2_tests` with `BUILD_TESTING=ON`, then run
 `ctest --test-dir build -R '^Voodoo\.LodLog2$' --output-on-failure`.
@@ -370,7 +422,10 @@ the table log2 behind the LOD against libm's `log2()`: the table itself, exact
 powers of two, every table entry and the double just below it, and a million
 random samples over 129 octaves, each within the error bound the code claims.
 It also checks that the 8.8 LOD made from it differs from libm's by at most
-one step, and rarely. It does not render anything.
+one step, and rarely. On 64-bit hosts it then draws random triangles with the
+recompiler and with the interpreter: the pixels, the depth and alpha planes
+and the pixel count have to be the same. A comment in the test lists the modes
+that are left out because the two still differ there.
 
 ### ATI Rage 128
 
@@ -388,11 +443,14 @@ The replay harness ([`tests/video/rage128/replay-harness`](video/rage128/replay-
 
 | Area | CTest names or prefixes |
 | --- | --- |
+| [NAND flash](device/CMakeLists.txt) | `nand` |
+| [DiskOnChip](device/CMakeLists.txt) | `diskonchip`, `isarom` |
 | [Keyboard and serial devices](device/CMakeLists.txt) | `VectraKbcTest.`, `SerialBackend.`, `serial_board_ask`, `kbc_ec1834` |
 | [USB hubs](device/CMakeLists.txt) | `usb_hub_reset`, `usb_hubs` (GCC) |
 | [PCMCIA](pcmcia/CMakeLists.txt) | `Pcmcia.pcic`, `Pcmcia.pd6729`, `Pcmcia.cis`, `Pcmcia.mfc`, `Pcmcia.slots`, `Pcmcia.cf` |
 | [Printers](printer/CMakeLists.txt) | `prt_kanji`, `prt_text`, `prt_ps`, `prt_escp` |
 | [CT2720 IRQ and DMA](sound/ct2720/CMakeLists.txt), [MIDI handlers](sound/midi_handlers/CMakeLists.txt) | `ct2720`, `midi_handlers` |
+| [IBM M-ACPA/A interrupt acknowledgement and analog loopback](sound/acpa/CMakeLists.txt) | `acpa` |
 
 ### Creative GamePad protocol
 
@@ -406,7 +464,7 @@ cannot host a chained controller.
 
 ### Cartridges
 
-The cartridge tests compile `src/device/cartridge.c` as C and exercise raw and headered image loading, replacement/ejection, overlap and address bounds, and hard-reset reloads. They use real temporary image files with a small external-memory mapping adapter; they do not emulate CPU execution, RAM/BIOS arbitration, or the real memory mapping cache.
+The cartridge tests compile `src/device/cart_media.c` and `src/device/cart_pcjr.c` as C and exercise raw and headered image loading, replacement/ejection, overlap and address bounds, and hard-reset reloads. They use real temporary image files with a small external-memory mapping adapter; they do not emulate CPU execution, RAM/BIOS arbitration, or the real memory mapping cache.
 
 Build the `cartridge_tests` target with `BUILD_TESTING=ON`, then run:
 
@@ -457,12 +515,13 @@ does not boot a machine.
 ## Networking and modems
 
 The [network tests](network/CMakeLists.txt) cover the Intel 8255x and
-3Com 3C501 and 3C503 adapters. Their CTest names are `net_i8255x`,
-`net_3c501` and `net_3c503`.
+3Com 3C501 and 3C503 adapters, and the number each card is attached under
+after a hard reset. Their CTest names are `net_i8255x`, `net_3c501`,
+`net_3c503` and `network_reset`.
 
 ```sh
 cmake --build build --target tests/network/all
-ctest --test-dir build -R '^net_(i8255x|3c501|3c503)$' --output-on-failure --no-tests=error
+ctest --test-dir build -R '^(net_(i8255x|3c501|3c503)|network_reset)$' --output-on-failure --no-tests=error
 ```
 
 The [modem tests](device/modem/CMakeLists.txt) include the serial modem,
@@ -489,8 +548,8 @@ For the Qt tests, use the headless setup in
 [Build and run](#build-and-run).
 
 ```sh
-cmake --build build --target debugger_commands_tests pc98_118_deviceconfig_tests
-ctest --test-dir build -R '^(DebuggerCommands|PC98_118_DeviceConfig)$' --output-on-failure --no-tests=error
+cmake --build build --target debugger_commands_tests pc98_118_deviceconfig_tests deviceconfig_depends_tests
+ctest --test-dir build -R '^(DebuggerCommands|PC98_118_DeviceConfig|DeviceConfig_Depends)$' --output-on-failure --no-tests=error
 ```
 
 ### INI configuration parser
@@ -505,6 +564,18 @@ ctest --test-dir build --output-on-failure -R '^Ini'
 ```
 
 Build with AddressSanitizer to check the long-name cases for memory errors.
+
+### Automation I/O log
+
+The optional `automation/iolog_smoke.py` runs a headless emulator build with
+`AUTOMATION=ON` against a UNIX socket and checks the `iolog` command: the
+port filter, the 24-byte record layout, `read`/`clear`/`off`, the `reads`
+keyword and, with `--wrap`, the ring's wrap-around. It needs no guest OS:
+the `iow`/`ior` commands make the port accesses themselves. Run:
+
+```sh
+python3 tests/automation/iolog_smoke.py --emulator <build>/src/86Box --roms <roms>
+```
 
 ## Manual machine checks
 

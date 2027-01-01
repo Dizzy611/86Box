@@ -105,7 +105,7 @@ opF6_a16(uint32_t fetchdat)
             break;
         case 0x20: /*MUL AL,b*/
             AX = AL * dst;
-            flags_rebuild();
+            flags_rebuild_zpna();
             if (AH)
                 cpu_state.flags |= (C_FLAG | V_FLAG);
             else
@@ -116,7 +116,7 @@ opF6_a16(uint32_t fetchdat)
         case 0x28: /*IMUL AL,b*/
             tempws = (int) ((int8_t) AL) * (int) ((int8_t) dst);
             AX     = tempws & 0xffff;
-            flags_rebuild();
+            flags_rebuild_zpna();
             if (((int16_t) AX >> 7) != 0 && ((int16_t) AX >> 7) != -1)
                 cpu_state.flags |= (C_FLAG | V_FLAG);
             else
@@ -132,7 +132,7 @@ opF6_a16(uint32_t fetchdat)
                 AH = src16 % dst;
                 AL = (src16 / dst) & 0xff;
                 if (!cpu_iscyrix && !is6117) {
-                    flags_rebuild();
+                    flags_extract();
                     cpu_state.flags |= 0x8D5; /*Not a Cyrix*/
                     cpu_state.flags &= ~1;
                 }
@@ -152,7 +152,7 @@ opF6_a16(uint32_t fetchdat)
                 AH = (tempws % (int) ((int8_t) dst)) & 0xff;
                 AL = tempws2 & 0xff;
                 if (!cpu_iscyrix && !is6117) {
-                    flags_rebuild();
+                    flags_extract();
                     cpu_state.flags |= 0x8D5; /*Not a Cyrix*/
                     cpu_state.flags &= ~1;
                 }
@@ -223,7 +223,7 @@ opF6_a32(uint32_t fetchdat)
             break;
         case 0x20: /*MUL AL,b*/
             AX = AL * dst;
-            flags_rebuild();
+            flags_rebuild_zpna();
             if (AH)
                 cpu_state.flags |= (C_FLAG | V_FLAG);
             else
@@ -234,7 +234,7 @@ opF6_a32(uint32_t fetchdat)
         case 0x28: /*IMUL AL,b*/
             tempws = (int) ((int8_t) AL) * (int) ((int8_t) dst);
             AX     = tempws & 0xffff;
-            flags_rebuild();
+            flags_rebuild_zpna();
             if (((int16_t) AX >> 7) != 0 && ((int16_t) AX >> 7) != -1)
                 cpu_state.flags |= (C_FLAG | V_FLAG);
             else
@@ -250,7 +250,7 @@ opF6_a32(uint32_t fetchdat)
                 AH = src16 % dst;
                 AL = (src16 / dst) & 0xff;
                 if (!cpu_iscyrix && !is6117) {
-                    flags_rebuild();
+                    flags_extract();
                     cpu_state.flags |= 0x8D5; /*Not a Cyrix*/
                     cpu_state.flags &= ~1;
                 }
@@ -270,7 +270,7 @@ opF6_a32(uint32_t fetchdat)
                 AH = (tempws % (int) ((int8_t) dst)) & 0xff;
                 AL = tempws2 & 0xff;
                 if (!cpu_iscyrix && !is6117) {
-                    flags_rebuild();
+                    flags_extract();
                     cpu_state.flags |= 0x8D5; /*Not a Cyrix*/
                     cpu_state.flags &= ~1;
                 }
@@ -339,7 +339,7 @@ opF7_w_a16(uint32_t fetchdat)
             PREFETCH_RUN((cpu_mod == 3) ? timing_rr : timing_mm, 2, rmdat, (cpu_mod == 3) ? 0 : 1, 0, (cpu_mod == 3) ? 0 : 1, 0, 0);
             break;
         case 0x20: /*MUL AX,w*/
-            templ = AX * dst;
+            templ = (uint32_t) AX * dst;
             AX    = templ & 0xFFFF;
             DX    = templ >> 16;
             flags_rebuild();
@@ -453,7 +453,7 @@ opF7_w_a32(uint32_t fetchdat)
             PREFETCH_RUN((cpu_mod == 3) ? timing_rr : timing_mm, 2, rmdat, (cpu_mod == 3) ? 0 : 1, 0, (cpu_mod == 3) ? 0 : 1, 0, 1);
             break;
         case 0x20: /*MUL AX,w*/
-            templ = AX * dst;
+            templ = (uint32_t) AX * dst;
             AX    = templ & 0xFFFF;
             DX    = templ >> 16;
             flags_rebuild();
@@ -780,6 +780,21 @@ opLOCK(uint32_t fetchdat)
     if (cpu_state.abrt)
         return 0;
 
+    /* The 80286 (here with the interpreter overridden) locks any instruction,
+       but in protected mode only at a CPL no greater than IOPL. */
+    if (!is386) {
+        cpu_state.pc++;
+
+        if ((msw & 1) && (CPL > ((cpu_state.flags >> 12) & 3))) {
+            x86gpf(NULL, 0);
+            return 1;
+        }
+
+        CLOCK_CYCLES(4);
+        PREFETCH_PREFIX();
+        return x86_opcodes[(fetchdat & 0xff) | cpu_state.op32](fetchdat >> 8);
+    }
+
     /* Past any prefixes after the LOCK to the opcode it applies to */
     opcode = fetchdat & 0xff;
     while ((pc - cpu_state.pc) < 14) {
@@ -965,7 +980,7 @@ static void
 loadall_load_segment(uint32_t addr, x86seg *s)
 {
     uint32_t segdat2 = readmemw(0, addr) |
-                       (readmemw(0, addr + 2) << 16);
+                       ((uint32_t) readmemw(0, addr + 2) << 16);
     s->base          = segdat2 & 0x00ffffff;
     s->access        = segdat2 >> 24;
     s->ar_high       = 0x00;

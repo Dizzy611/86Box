@@ -534,7 +534,7 @@ machine_at_ibm_pc700_init(const machine_t *model)
     params.type            = NMC_93C46_x16_64;
     params.filename        = "ibm_pc700_93c46.nvr";
     params.default_content = ibm_pc700_eeprom_default;
-    ibm_pc700_eeprom       = device_add_params(&nmc93cxx_device, &params);
+    ibm_pc700_eeprom       = device_add_inst_params(&nmc93cxx_device, 16, &params);
 
     /*
      * The BIOS routes INTA of device 06h to PIRQ C, of 07h to PIRQ B and of
@@ -2229,7 +2229,7 @@ machine_at_zeoswildcat_init(const machine_t *model)
     device_add(&intel_flash_bxt_device);
     device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
     device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
-    device_add(machine_get_ide_device(machine));
+    device_add_inst(machine_get_hdc_device(machine), 1);
 
     return ret;
 }

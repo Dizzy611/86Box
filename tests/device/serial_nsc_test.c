@@ -49,10 +49,11 @@ uint64_t    TIMER_USEC = 1ULL << 32; /* one tick per microsecond */
 uint64_t    tsc;
 int         isa_cycles;
 cpu_state_t cpu_state;
-ser_port_t  com_ports[SERIAL_MAX];
+ser_port_t  com_ports[SERIAL_PORTS];
 int         serial_board_type;
 
 const device_t robotron_ask_device;
+const device_t ibm_mca_serial_device;
 
 void timer_enable(pc_timer_t *timer) { timer->flags |= TIMER_ENABLED; }
 void timer_disable(pc_timer_t *timer) { timer->flags &= ~TIMER_ENABLED; }
