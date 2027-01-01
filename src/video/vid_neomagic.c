@@ -1202,7 +1202,8 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
     int blank     = svga->dpms || svga->scrblank;
     int oversized = src_w > pw || src_h > ph;
     int stretch   = dev->panel_scaling && !(dev->gr[0x30] & 0x10);
-    int text_8dot = !(svga->gdcreg[6] & 1) && (svga->seqregs[1] & 1) && !(src_w & 7) && (src_w / 8 <= 160);
+    /* 40-column cells are 16 pixels wide here; how the panel expands them is not measured. */
+    int text_8dot = !(svga->gdcreg[6] & 1) && ((svga->seqregs[1] & 9) == 1) && !(src_w & 7) && (src_w / 8 <= 160);
 
     /* Copy the visible span once, clearing only exposed borders. Native
        graphics, centred modes and oversized modes all use a 1:1 mapping. */
@@ -1259,7 +1260,7 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
             if (sy < 0 || sy >= 2048 || !src_buf->line[sy] || !dst_buf->line[y])
                 continue;
             int      text_row = (cell_h > 0) ? (src_y / cell_h) : 0;
-            uint32_t row_base = svga->memaddr_latch + (uint32_t) text_row * (uint32_t) svga->rowoffset;
+            uint32_t row_base = svga->memaddr_latch + (uint32_t) text_row * ((uint32_t) svga->rowoffset << 1);
 
             for (int c = 0; c < cols; c++) {
                 int       sx_base = x_start + c * 8;
@@ -1268,10 +1269,11 @@ neomagic_panel_copy(svga_t *svga, bitmap_t *src_buf, bitmap_t *dst_buf,
                     int sx = sx_base + bit;
                     e[bit] = (sx >= 0 && sx < 2048) ? src_buf->line[sy][sx] : 0;
                 }
-                uint32_t attr_addr = ((row_base + (uint32_t) c) << 1) + 1;
-                uint8_t  attr      = svga->vram[attr_addr & svga->vram_display_mask];
-                uint8_t  bg        = (attr >> 4) & (blink ? 0x07 : 0x0f);
-                e[8]               = svga->pallook[svga->egapal[bg]];
+                /* The cell as the text renderer finds it. */
+                uint32_t cell = svga->remap_func(svga, (row_base + (uint32_t) c) << 2) & svga->vram_display_mask;
+                uint8_t  attr = svga->vram[cell + 1];
+                uint8_t  bg   = (attr >> 4) & (blink ? 0x07 : 0x0f);
+                e[8]          = svga->pallook[svga->egapal[bg]];
             }
             uint32_t *dst = dst_buf->line[y];
             for (int x = 0; x < pw; x++)
