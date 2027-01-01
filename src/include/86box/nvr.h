@@ -130,6 +130,13 @@
 #define NVR_RTC8088             (NVR_IRQ_CONFIG | NVR_ADDR_CONFIG | \
                                  NVR_CENTURY_AT | FLAG_NO_NMI | FLAG_FIXED_SIZE)
 
+/* Register D's VRT bit is set by writing any time or date register and not by reading it. Parameter bit 48, above the interrupt byte. */
+#define NVR_VRT_ON_SET        (1ULL << 48)
+
+/* The year, in BCD, of a clock that has lost its power; 0 is the usual 1980.
+   Parameter bits 56-63. */
+#define NVR_POWER_ON_YEAR(y)  ((uint64_t) (y) << 56)
+
 #ifdef _TIMER_H_
 /* Define a generic RTC/NVRAM device. */
 typedef struct _nvr_ {

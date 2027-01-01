@@ -933,7 +933,7 @@ machine_at_tp380z_init(const machine_t *model)
 
     machine_at_add_kbc(model);
     device_add(&i440bx_no_agp_rev02_device);
-    device_add(&piix4e_device);
+    device_add(&piix4e_vrt_on_set_device);
     device_add_params(&pc873xx_device, (void *) (PC87338 | PCX730X_02E));
     asic = device_add(&tp380z_asic_device);
     device_context(model->device);

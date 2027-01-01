@@ -322,6 +322,8 @@ typedef struct local_t {
 
     uint16_t  flags;
     uint16_t  default_addr;
+    uint8_t   vrt_on_set;
+    uint8_t   power_on_year;
 
     uint16_t  addr[8];
 
@@ -778,6 +780,15 @@ nvr_write(uint16_t addr, uint8_t val, void *priv)
             *bank_reg = val;
         else
             nvr_reg_write(local->addr[addr_id], val, priv);
+
+        /* Where VRT is latched by setting the time and not by reading it, writing the
+           time (seconds, minutes, hours, day of week, day, month or year) validates the
+           RAM and time. */
+        if (local->vrt_on_set && (local->addr[addr_id] <= RTC_YEAR) && (local->addr[addr_id] != 1) && (local->addr[addr_id] != 3)
+            && (local->addr[addr_id] != 5) && !(nvr->regs[RTC_REGD] & REGD_VRT)) {
+            nvr->regs[RTC_REGD] |= REGD_VRT;
+            nvr_dosave = 1;
+        }
     } else {
         local->addr[addr_id] = (val & (nvr->size - 1));
         /* Some chipsets use a 256 byte NVRAM but ports 70h and 71h always access only 128 bytes. */
@@ -851,7 +862,7 @@ nvr_read(uint16_t addr, void *priv)
                    pulling the PS pin low, so a battery/power-loss event is reported
                    for exactly once. */
                 ret = nvr->regs[RTC_REGD] & REGD_VRT;
-                if ((nvr->regs[RTC_REGD] & REGD_VRT) != REGD_VRT) {
+                if (!local->vrt_on_set && ((nvr->regs[RTC_REGD] & REGD_VRT) != REGD_VRT)) {
                     nvr->regs[RTC_REGD] = (nvr->regs[RTC_REGD] & 0x7f) | REGD_VRT;
                     nvr_dosave          = 1;
                 }
@@ -1061,7 +1072,7 @@ nvr_reset(nvr_t *nvr)
     nvr->regs[RTC_DOW]     = 3; /* Tuesday */
     nvr->regs[RTC_DOM]     = 1;
     nvr->regs[RTC_MONTH]   = 1;
-    nvr->regs[RTC_YEAR]    = RTC_BCD(80);
+    nvr->regs[RTC_YEAR]    = local->power_on_year ? local->power_on_year : RTC_BCD(80);
     if (local->cent != 0xFF)
         nvr->regs[local->cent] = RTC_BCD(19);
     /* The time above is BCD, so say so: nvr_start() reads and writes the
@@ -1325,10 +1336,12 @@ nvr_at_init(const device_t *info)
                               (machines[machine].nvrmask + 1);
     local->lock         = (uint8_t *) calloc(1, nvr->size);
 
-    local->flags        = info->local & 0xffff;
-    local->cent         = (info->local >> 16) & 0xff;
-    local->default_addr = (info->local >> 24) & 0xffff;
-    local->def          = (local->flags & FLAG_ZERO_DEFAULT) ? 0x00 : 0xff;
+    local->flags         = info->local & 0xffff;
+    local->vrt_on_set    = (info->local >> 48) & 0x01;
+    local->power_on_year = (info->local >> 56) & 0xff;
+    local->cent          = (info->local >> 16) & 0xff;
+    local->default_addr  = (info->local >> 24) & 0xffff;
+    local->def           = (local->flags & FLAG_ZERO_DEFAULT) ? 0x00 : 0xff;
     nvr->irq            = (info->local >> 40) & 0xff;
 
     if (nvr->irq == 0x7f)

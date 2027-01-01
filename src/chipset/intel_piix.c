@@ -2535,6 +2535,11 @@ piix_init(const device_t *info)
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4_AMI_1995J);
         else if (info->local & PIIX4_NVR_AMI_1995)
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4_AMI_1995);
+        else if (info->local & PIIX4_NVR_VRT_ON_SET)
+            /* A ThinkPad 380Z with a dead backup battery shows errors 161 and 163 and then
+               offers 1999-01-01 [M]. That setting the time ends the 161 is inferred. */
+            dev->nvr   = device_add_params(&nvr_at_device,
+                                           (void *) (uintptr_t) (NVR_PIIX4 | NVR_VRT_ON_SET | NVR_POWER_ON_YEAR(0x99)));
         else
             dev->nvr   = device_add_params(&nvr_at_device, (void *) (uintptr_t) NVR_PIIX4);
         dev->smbus = device_add(&piix4_smbus_device);
@@ -2702,6 +2707,20 @@ const device_t piix4e_device = {
     .internal_name = "piix4e",
     .flags         = DEVICE_PCI,
     .local         = 0x71100094,
+    .init          = piix_init,
+    .close         = piix_close,
+    .reset         = piix_reset,
+    .available     = NULL,
+    .speed_changed = piix_speed_changed,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
+
+const device_t piix4e_vrt_on_set_device = {
+    .name          = "Intel 82371EB (PIIX4E)",
+    .internal_name = "piix4e_vrt_on_set",
+    .flags         = DEVICE_PCI,
+    .local         = 0x71100094 | PIIX4_NVR_VRT_ON_SET,
     .init          = piix_init,
     .close         = piix_close,
     .reset         = piix_reset,

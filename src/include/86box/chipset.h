@@ -130,6 +130,8 @@ extern void           sio_a_set_ioapic(void *priv, void *ioapic);
 #define PIIX4_NVR_AMI_1995J 0x0000000200000000
 /* Function 2 (USB) absent, for an emulated board whose PIIX4 has none. */
 #define PIIX4_NO_USB        0x0000000400000000
+/* The RTC reports lost power until the time is set; see NVR_VRT_ON_SET. */
+#define PIIX4_NVR_VRT_ON_SET 0x0000000800000000
 
 extern const device_t piix_device;
 extern const device_t piix_no_mirq_device;
@@ -140,6 +142,7 @@ extern const device_t piix3_device;
 extern const device_t piix3_ioapic_device;
 extern const device_t piix4_device;
 extern const device_t piix4e_device;
+extern const device_t piix4e_vrt_on_set_device;
 extern const device_t slc90e66_device;
 
 /* APIC devices are board-wiring entry points; chip/LAPIC internals stay opaque. */

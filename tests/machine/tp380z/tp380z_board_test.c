@@ -58,7 +58,7 @@ int             flushmmucache_calls    = 0;
 
 /* Satisfy unused extern declarations referenced by headers / init function. */
 const device_t i440bx_no_agp_rev02_device     = { .name = "stub_440bx" };
-const device_t piix4e_device                  = { .name = "stub_piix4e" };
+const device_t piix4e_vrt_on_set_device       = { .name = "stub_piix4e" };
 const device_t pc873xx_device                 = { .name = "stub_pc873xx" };
 
 static const char *stub_nvr_name = "tp380z_unit_test";
