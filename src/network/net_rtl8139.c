@@ -3704,7 +3704,16 @@ nic_init(const device_t *info)
     params.default_content = s->eeprom_data;
     params.filename        = filename;
     snprintf(filename, sizeof(filename), "nmc93cxx_eeprom_%s_%d.nvr", info->internal_name, s->inst);
-    s->eeprom = device_add_inst_params(&nmc93cxx_device, s->inst + 4, &params);
+    if (s->cardbus) {
+        /* A PC Card comes and goes while the machine runs, so its EEPROM is
+           its own: one in the device list would outlive the card, and the next
+           card in this socket would be refused it. */
+        device_t eeprom = nmc93cxx_device;
+
+        eeprom.local = (uintptr_t) &params;
+        s->eeprom    = eeprom.init(&eeprom);
+    } else
+        s->eeprom = device_add_inst_params(&nmc93cxx_device, s->inst + 4, &params);
 
     if (s->cardbus)
         s->nic = pcmcia_network_attach(s->socket, s, (uint8_t *) &s->phys[MAC0], rtl8139_do_receive, rtl8139_set_link_status);
@@ -3743,8 +3752,10 @@ nic_close(void *priv)
 {
     RTL8139State *s = (RTL8139State *) priv;
 
-    if (s->cardbus)
+    if (s->cardbus) {
         cardbus_insert(s->socket, NULL);
+        nmc93cxx_device.close(s->eeprom); /* saves it */
+    }
 
     timer_disable(&s->timer);
     if (!s->cardbus) {
