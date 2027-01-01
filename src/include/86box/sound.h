@@ -157,7 +157,7 @@ enum {
 #define YM2151BUFLEN (YM2151_FREQ / 70)
 
 #define CD_FREQ      FREQ_44100
-#define CD_BUFLEN    (CD_FREQ / 10)
+#define CD_BUFLEN    588
 
 #define WT_FREQ      FREQ_44100
 #define WTBUFLEN     (WT_FREQ / 45)
@@ -209,6 +209,8 @@ extern void sound_in_add_source(void (*mix)(int16_t *buffer, int frames, int rat
                                 void *priv);
 extern void sound_in_remove_source(void (*mix)(int16_t *buffer, int frames, int rate, void *priv),
                                    void *priv);
+/* A silent source still occupies the line-in jack. */
+extern int sound_in_line_connected(void);
 /* While a mix() runs: when its first frame is heard, in emulated microseconds
    from now. The line in is taken in emulated time, one block of the poll
    period at a time, and played by the monitors at the time it is meant for,
@@ -459,6 +461,7 @@ extern const device_t ibm_speech_device;
 
 /* IBM Music Feature Card */
 extern const device_t imfc_device;
+extern const device_t imfc_hle_device;
 
 /* IBM PS/1 Audio Card */
 extern const device_t ps1snd_device;
@@ -488,6 +491,7 @@ extern const device_t opti_82c931_device;
 /* PC Speaker */
 extern const device_t speaker_device;
 extern const device_t speaker_pc98_device;
+extern const device_t speaker_mindset_device;
 
 /* PC-98 C-BUS sound boards. */
 extern const device_t sb_16_ct2720_device;

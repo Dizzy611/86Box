@@ -17,6 +17,7 @@
 #include "qt_settings_completer.hpp"
 
 #include "qt_deviceconfig.hpp"
+#include "qt_deviceconfig_depends.hpp"
 #include "ui_qt_deviceconfig.h"
 #include "qt_settings.hpp"
 
@@ -32,10 +33,12 @@
 #include <QIcon>
 #include <QLineEdit>
 #include <QLabel>
+#include <QMessageBox>
 #include <QDir>
 #include <QRegularExpression>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSet>
 #include <QStandardItemModel>
@@ -61,10 +64,14 @@ extern "C" {
 #include <86box/network.h>
 #include <86box/scsi.h>
 #include <86box/sound.h>
+#include <86box/serial.h>
+#include <86box/char_courier.h>
+#include <86box/char.h>
 }
 
 #include "qt_filefield.hpp"
 #include "qt_elidingcombobox.hpp"
+#include "qt_couriersettings.hpp"
 #include "qt_deviceconfig_pc98_118.hpp"
 #include "qt_models_common.hpp"
 #include "qt_util.hpp"
@@ -83,6 +90,7 @@ device_t *cfg_dev = NULL;
 DeviceConfig::DeviceConfig(QWidget *parent)
     : QDialog(parent)
     , ui(new Ui::DeviceConfig)
+    , depends(new DeviceConfigDepends(this))
 {
     ui->setupUi(this);
 }
@@ -162,13 +170,10 @@ int bios_rows = 0;
 static QString
 selectionText(const char *description)
 {
-    /* The stored value can be a switch setting, so keep both numbers from the label. */
-    if (!strncmp(description, "INT", 3)) {
-        static const QRegularExpression intIrq(QStringLiteral("^INT([0-9]+) \\(IRQ ([0-9]+)\\)$"));
-        const auto match = intIrq.match(QString::fromLatin1(description));
-        if (match.hasMatch())
-            return DeviceConfig::tr("INT%1 (IRQ %2)").arg(match.captured(1), match.captured(2));
-    }
+    /* PC-98 interrupt labels already contain both hardware numbers. */
+    if (!strncmp(description, "INT", 3) && strstr(description, " (IRQ "))
+        return QString::fromLatin1(description);
+
     return DeviceConfig::tr(description);
 }
 
@@ -311,6 +316,7 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
             formLayout = new QFormLayout(group);
             formLayout->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
             pageForm->addRow(group);
+            depends->add(config, pageForm);
             continue;
         }
 
@@ -318,6 +324,8 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
 
         int  value    = 0;
         auto selected = blank;
+
+        const int firstRow = formLayout->rowCount();
 
         switch (config_major_type) {
             default:
@@ -415,15 +423,7 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
             case CONFIG_HEX16:
             case CONFIG_HEX20:
                 {
-                    QComboBox *cbox;
-                    if (device_context->dev == &pc98_wab_device && !strcmp(config->name, "model")) {
-                        cbox = new ElidingComboBox();
-                        cbox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-                        cbox->setMinimumContentsLength(20);
-                        cbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                    } else {
-                        cbox = new QComboBox();
-                    }
+                    auto *cbox = new QComboBox();
                     cbox->setObjectName(config->name);
                     cbox->setMaxVisibleItems(30);
                     auto *model        = cbox->model();
@@ -566,6 +566,20 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
                 }
             case CONFIG_STRING:
                 {
+                    if (device_context->dev == &pc98_wab_device && !strcmp(config->name, "model")) {
+                        auto *cbox = new ElidingComboBox();
+                        cbox->setObjectName(config->name);
+                        cbox->setMaxVisibleItems(30);
+                        cbox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                        cbox->setMinimumContentsLength(20);
+                        cbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                        for (const auto *model = pc98_wab_models; model->device; ++model)
+                            cbox->addItem(tr(model->description), QString::fromUtf8(model->device->internal_name));
+                        const auto *current = pc98_wab_get_model(selected.toUtf8().constData());
+                        cbox->setCurrentIndex(cbox->findData(QString::fromUtf8(current->device->internal_name)));
+                        formLayout->addRow(tr(config->description).append(colon), cbox);
+                        break;
+                    }
                     const auto lineEdit = new QLineEdit;
                     lineEdit->setObjectName(config->name);
                     lineEdit->setCursor(Qt::IBeamCursor);
@@ -629,8 +643,9 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
                 }
             case CONFIG_MAC:
                 {
-                    // QHBoxLayout for the line edit widget and the generate button
-                    const auto hboxLayout     = new QHBoxLayout();
+                    // A widget for the line edit and the generate button, to hide them as one
+                    const auto macField       = new QWidget;
+                    const auto hboxLayout     = new QHBoxLayout(macField);
                     const auto generateButton = new QPushButton(tr("Generate"));
                     const auto lineEdit       = new QLineEdit;
                     // Allow the line edit to expand and fill available space
@@ -667,13 +682,21 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
                     });
                     hboxLayout->addWidget(lineEdit);
                     hboxLayout->addWidget(generateButton);
-                    formLayout->addRow(tr(config->description).append(colon), hboxLayout);
+                    hboxLayout->setContentsMargins(0, 0, 0, 0);
+                    macField->setSizePolicy(QSizePolicy::MinimumExpanding, QSizePolicy::Preferred);
+                    formLayout->addRow(tr(config->description).append(colon), macField);
                     break;
                 }
         }
+
+        if (formLayout->rowCount() > firstRow)
+            depends->add(config, formLayout, selected);
+        else
+            depends->addMissing(config);
     }
 
-    if ((cbox_bios != nullptr) && (cfg_bios != nullptr) && (bios != -1) &&
+    depends->start();
+    if ((cbox_bios != nullptr) && (cfg_bios != nullptr) && ((bios != -1) || (cfg_bios->depends_on != nullptr)) &&
         (((cfg_memory != nullptr) && (cbox_memory != nullptr)) ||
          ((cfg_in530_bootlogo != nullptr) && (cbox_in530_bootlogo != nullptr))))
         connect(cbox_bios, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &DeviceConfig::on_comboIndexChanged);
@@ -717,6 +740,95 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
     if (device == &pc98_118_device)
         pc98_118_ui::configure(&dc, tr("PnP assigned"), tr("Not applicable (PnP off)"), tr("Not applicable (machine group)"));
 
+    /* The modem's own settings are not in the configuration but in its
+       EEPROM, which is only written if this dialog is accepted. */
+    const bool is_courier = (device == &courier_isa_device) || (device == &char_courier_com_device);
+    QByteArray courier_images[2]; /* the second is the I-modem's */
+    if (is_courier) {
+        auto *button = new QPushButton(tr("Modem settings…"));
+        button->setObjectName(QStringLiteral("courier_settings"));
+        connect(button, &QPushButton::clicked, &dc, [&dc, &courier_images, config, instance] {
+            const auto &version = config->bios[dc.findChild<QComboBox *>("firmware")->currentData().toInt()];
+            const bool  imodem  = !strncmp(version.internal_name, COURIER_IMODEM, strlen(COURIER_IMODEM));
+            auto       &image   = courier_images[imodem];
+
+            CourierSettings editor(image.isEmpty() ? CourierSettings::load(instance, imodem) : image,
+                                   CourierSettings::loadFirmware(instance, version.files[0], imodem), &dc);
+            if (editor.exec() == QDialog::Accepted)
+                image = editor.image();
+        });
+        int                   row = -1;
+        QFormLayout::ItemRole role;
+        dc.ui->formLayout->getWidgetPosition(dc.findChild<QLineEdit *>("number"), &row, &role);
+        dc.ui->formLayout->insertRow(row + 1, tr("Stored settings").append(Preferences::labelColon()), button);
+
+        /* The model is not a setting of its own: it goes with the firmware. This
+           box chooses which versions the other lists. */
+        struct Version {
+            QString  name;
+            QVariant data;
+            int      model;
+        };
+        static constexpr struct {
+            const char *prefix;
+            const char *name;
+        } models[]         = COURIER_MODELS;
+        auto          *firmware = dc.findChild<QComboBox *>("firmware");
+        auto          *model    = new QComboBox;
+        QList<Version> versions;
+        const auto     model_of = [](const char *id) {
+            for (int i = static_cast<int>(std::size(models)) - 1; i > 0; i--)
+                if (!strncmp(id, models[i].prefix, strlen(models[i].prefix)))
+                    return i;
+            return 0;
+        };
+        for (int i = 0; firmware && (i < firmware->count()); i++) {
+            const auto data = firmware->itemData(i);
+            versions.append({ firmware->itemText(i), data, model_of(config->bios[data.toInt()].internal_name) });
+        }
+        for (int i = 0; i < static_cast<int>(std::size(models)); i++)
+            if (std::any_of(versions.cbegin(), versions.cend(), [i](const Version &version) { return version.model == i; }))
+                model->addItem(tr(models[i].name), i);
+        model->setObjectName(QStringLiteral("courier_model"));
+        model->setEnabled(model->count() > 1);
+        const auto list_versions = [firmware, model, versions](const QVariant &chosen) {
+            firmware->clear();
+            for (const auto &version : versions)
+                if (version.model == model->currentData().toInt())
+                    firmware->addItem(version.name, version.data);
+            firmware->setCurrentIndex(std::max(0, firmware->findData(chosen)));
+            firmware->setEnabled(firmware->count() > 1);
+        };
+        if (firmware) {
+            const auto chosen = firmware->currentData();
+            model->setCurrentIndex(model->findData(model_of(config->bios[chosen.toInt()].internal_name)));
+            list_versions(chosen);
+            connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, [list_versions] { list_versions({}); });
+            /* These options mean nothing to the I-modem. */
+            const auto enable_options = [&dc, model] {
+                const bool analog = strcmp(models[model->currentData().toInt()].prefix, COURIER_IMODEM) != 0;
+
+                for (const char *name : { "direct", "caller_id", "sw_dtr", "sw_noanswer", "sw_noecho", "sw_numeric",
+                                          "sw_quiet", "sw_quietanswer", "sw_escape", "sw_carrier" })
+                    if (auto *widget = dc.findChild<QWidget *>(name))
+                        widget->setEnabled(analog);
+            };
+            connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, enable_options);
+            enable_options();
+        }
+        dc.ui->formLayout->insertRow(0, tr("Model").append(Preferences::labelColon()), model);
+    }
+
+    /* After a choice has made the dialog larger, its buttons are not to be below the screen. */
+    const auto keepOnScreen = [&dc] {
+        const QRect screen = util::screenOfWidget(&dc)->availableGeometry();
+        const QRect frame  = dc.frameGeometry();
+        const int   x      = qMax(screen.left(), qMin(frame.left(), screen.right() + 1 - frame.width()));
+        const int   y      = qMax(screen.top(), qMin(frame.top(), screen.bottom() + 1 - frame.height()));
+        if (frame.topLeft() != QPoint(x, y))
+            dc.move(x, y);
+    };
+
     if (has_pages) {
         const QSize preferredSize = dc.sizeHint();
         auto *scroll = new QScrollArea;
@@ -729,7 +841,13 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             dc.ui->verticalLayout->removeWidget(dc.ui->generalPage);
         scroll->setWidget(dc.ui->generalPage);
         if (tabs) {
-            tabs->insertTab(0, scroll, tr("General"));
+            /* There is no General page if the first option already starts another. */
+            if (dc.ui->formLayout->rowCount() > 0) {
+                tabs->insertTab(0, scroll, tr("General"));
+            } else {
+                scroll->setParent(&dc);
+                scroll->hide();
+            }
             tabs->setCurrentIndex(0);
         } else {
             dc.ui->verticalLayout->insertWidget(0, scroll);
@@ -754,9 +872,26 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
 
         const int border = 2 * dc.style()->pixelMetric(QStyle::PM_DefaultFrameWidth, nullptr, &dc);
         const int caption = dc.style()->pixelMetric(QStyle::PM_TitleBarHeight, nullptr, &dc);
-        const QSize workArea = util::screenOfWidget(&dc)->availableGeometry().size();
-        const QSize contentSize = tabs ? preferredSize.expandedTo(dc.sizeHint()) : preferredSize;
-        dc.resize(contentSize.boundedTo(workArea - QSize(border, border + caption)));
+        const auto limit = [&dc, scroll, border, caption](QSize size) {
+            const QSize workArea = util::screenOfWidget(&dc)->availableGeometry().size();
+            const QSize available = workArea - QSize(border, border + caption);
+            if (size.height() > available.height()) /* room for the scroll bar beside the page */
+                size.rwidth() += scroll->verticalScrollBar()->sizeHint().width();
+            return size.boundedTo(available);
+        };
+        dc.resize(limit(tabs ? preferredSize.expandedTo(dc.sizeHint()) : preferredSize));
+        /* It only grows, as the user can change the size too. */
+        dc.depends->changed = [&dc, scroll, tabs, limit, keepOnScreen] {
+            dc.on_comboIndexChanged(0); /* Another ROM has other limits for the memory, and none if it is left out. */
+            /* Only the page that is shown has its right size. */
+            const QSize page  = tabs ? tabs->currentWidget()->size() : scroll->size();
+            const QSize whole = scroll->widget()->sizeHint() + dc.size() - page;
+            const QSize size  = limit(whole.expandedTo(dc.sizeHint())).expandedTo(dc.size());
+            if (size != dc.size()) {
+                dc.resize(size);
+                keepOnScreen();
+            }
+        };
     } else {
         const auto device_label = new QLabel(DeviceName(device, device->internal_name, -1));
         device_label->setAlignment(Qt::AlignCenter);
@@ -769,9 +904,10 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             dc.setFixedWidth(qMin(640, util::screenOfWidget(&dc)->availableGeometry().width()));
             auto *model = dc.findChild<QComboBox *>("model");
             if (!pc98_wab_supports_a2(settings ? settings->currentMachine() : machine)) {
-                if (model->currentData().toInt() == PC98_WAB_A2)
-                    model->setCurrentIndex(model->findData(PC98_WAB_B3));
-                model->removeItem(model->findData(PC98_WAB_A2));
+                const int a2 = model->findData(QString::fromUtf8(pc9821a_e11_device.internal_name));
+                if (model->currentIndex() == a2)
+                    model->setCurrentIndex(model->findData(QString::fromUtf8(pc98_wab_b3_device.internal_name)));
+                model->removeItem(a2);
             }
             auto *window = dc.findChild<QComboBox *>("vram_addr");
             auto *label = dc.ui->formLayout->labelForField(window);
@@ -794,9 +930,9 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
                     field_label->setVisible(visible);
             };
             const auto updateWindow = [&dc, model, window, label, mbo_d, mbo_d_label, sro_f, sro_f_label, setRowVisible] {
-                const int cur = model->currentData().toInt();
-                const bool is_b3 = cur == PC98_WAB_B3;
-                const bool is_wsn_v = (cur == PC98_WAB_MELCO_WSN_V2) || (cur == PC98_WAB_MELCO_WSN_V4);
+                const auto cur = model->currentData().toString();
+                const bool is_b3 = cur == pc98_wab_b3_device.internal_name;
+                const bool is_wsn_v = (cur == pc98_melco_wsn_v2_device.internal_name) || (cur == pc98_melco_wsn_v4_device.internal_name);
                 setRowVisible(window, label, is_b3);
                 setRowVisible(mbo_d, mbo_d_label, is_wsn_v);
                 setRowVisible(sro_f, sro_f_label, is_wsn_v);
@@ -807,17 +943,38 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, updateWindow);
             updateWindow();
         } else {
+            dc.depends->changed = [&dc, keepOnScreen] {
+                dc.on_comboIndexChanged(0);
+                dc.setFixedSize(dc.minimumSizeHint().expandedTo(QSize(dc.width(), 0)));
+                keepOnScreen();
+            };
             dc.setFixedSize(dc.minimumSizeHint());
         }
     }
 
     if (dc.exec() == QDialog::Accepted) {
+        dc.depends->finish();
         if (config == NULL)
             return 0;
+
+        for (const bool imodem : { false, true }) {
+            const auto &image = courier_images[imodem];
+            if (image.isEmpty() || (image == CourierSettings::load(instance, imodem)))
+                continue;
+            if (!CourierSettings::save(instance, image))
+                QMessageBox::critical(settings, tr("Modem settings"), tr("The file could not be written."));
+            has_changed |= 1;
+        }
 
         for (config = device->config; config->type != CONFIG_END; ++config) {
             const int config_type = config->type & CONFIG_TYPE_MASK;
             if (config_type == CONFIG_GROUP || config_type == CONFIG_ADVANCED || config_type == CONFIG_DRIVER_COMPAT)
+                continue;
+            /* A value that is not in its list stays, and does not turn into 0. */
+            const auto *list = dc.findChild<QComboBox *>(config->name);
+            if ((list != nullptr) && (list->currentIndex() < 0))
+                continue;
+            if (dc.depends->isLeftOut(config))
                 continue;
 
             const int config_major_type = (config_type >> CONFIG_SHIFT) << CONFIG_SHIFT;
@@ -898,9 +1055,10 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
                     }
                 case CONFIG_STRING:
                     {
-                        auto *lineEdit = dc.findChild<QLineEdit *>(config->name);
-                        if (strcmp(selected.toUtf8(), lineEdit->text().toUtf8())) {
-                            config_set_string(device_context.name, const_cast<char *>(config->name), lineEdit->text().toUtf8());
+                        const auto *cbox = dc.findChild<QComboBox *>(config->name);
+                        const auto text = cbox ? cbox->currentData().toString() : dc.findChild<QLineEdit *>(config->name)->text();
+                        if (selected != text) {
+                            config_set_string(device_context.name, config->name, text.toUtf8().constData());
                             has_changed |= 1;
                         }
                         break;
@@ -1046,16 +1204,27 @@ DeviceConfig::DeviceName(const _device_ *device, const char *internalName, const
 void
 DeviceConfig::on_comboIndexChanged(int)
 {
-    if ((cbox_bios == nullptr) || (cfg_bios == nullptr) || (cbox_bios->currentIndex() < 0))
+    if ((cbox_bios == nullptr) || (cfg_bios == nullptr) || ((cbox_bios->currentIndex() < 0) && (cfg_bios->depends_on == nullptr)))
         return;
 
-    const int bios_idx = cbox_bios->currentData().toInt();
+    const bool has_bios = (cbox_bios->currentIndex() >= 0) && !depends->isLeftOut(cfg_bios);
+    const int  bios_idx = cbox_bios->currentData().toInt();
+
+    /* Others only hear of the lists when they are complete. */
+    QComboBox *const lists[] = { cbox_memory, cbox_memory_2, cbox_in530_bootlogo };
+    QVariant         before[3];
+    for (int i = 0; i < 3; i++) {
+        if (lists[i] != nullptr) {
+            before[i] = lists[i]->currentData();
+            lists[i]->blockSignals(true);
+        }
+    }
 
     if ((cbox_memory != nullptr) && (cbox_bios != nullptr) &&
         (cfg_memory != nullptr)  && (cfg_bios != nullptr)) {
         int      mem        = cbox_memory->currentData().toInt();
         char *   bios_name  = const_cast<char *>(cfg_bios->bios[bios_idx].internal_name);
-        uint64_t bios_flags = device_get_bios_flags(cfg_dev, bios_name);
+        uint64_t bios_flags = has_bios ? device_get_bios_flags(cfg_dev, bios_name) : 0;
         uint16_t min_mem    = 0;
         uint16_t max_mem    = 65535;
         int      rows       = 0;
@@ -1104,7 +1273,7 @@ DeviceConfig::on_comboIndexChanged(int)
         (cfg_memory_2 != nullptr)  && (cfg_bios != nullptr)) {
         int      mem        = cbox_memory_2->currentData().toInt();
         char *   bios_name  = const_cast<char *>(cfg_bios->bios[bios_idx].internal_name);
-        uint64_t bios_flags = device_get_bios_flags(cfg_dev, bios_name);
+        uint64_t bios_flags = has_bios ? device_get_bios_flags(cfg_dev, bios_name) : 0;
         uint16_t min_mem    = 0;
         uint16_t max_mem    = 65535;
         int      rows       = 0;
@@ -1181,5 +1350,14 @@ DeviceConfig::on_comboIndexChanged(int)
         if (current_index < 0)
             current_index = cbox_in530_bootlogo->findData(cfg_in530_bootlogo->default_int);
         cbox_in530_bootlogo->setCurrentIndex(current_index);
+    }
+
+    for (auto *list : lists) {
+        if (list != nullptr)
+            list->blockSignals(false);
+    }
+    for (int i = 0; i < 3; i++) {
+        if ((lists[i] != nullptr) && (lists[i]->currentData() != before[i]))
+            emit lists[i]->currentIndexChanged(lists[i]->currentIndex());
     }
 }

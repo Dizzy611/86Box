@@ -114,6 +114,7 @@ uint8_t scsi_cdrom_command_flags[0x100] = {
     [0x5d]          = IMPLEMENTED | CHECK_READY,
     [0xa1]          = IMPLEMENTED | CHECK_READY,
     [0xa5]          = IMPLEMENTED | CHECK_READY,
+    [0xa6]          = IMPLEMENTED | ALLOW_UA | ATAPI_ONLY, /* NEC changer LOAD/UNLOAD */
     [0xa8 ... 0xa9] = IMPLEMENTED | CHECK_READY,
     [0xaa]          = IMPLEMENTED | CHECK_READY,
     [0xad]          = IMPLEMENTED,
@@ -141,28 +142,30 @@ uint8_t scsi_cdrom_command_flags[0x100] = {
 };
 
 static uint64_t scsi_cdrom_ms_page_flags           = (GPMODEP_R_W_ERROR_PAGE | GPMODEP_CDROM_PAGE |
-                                                      GPMODEP_CDROM_AUDIO_PAGE | (1ULL << 0x0fULL) |
+                                                      GPMODEP_CDROM_AUDIO_PAGE | GPMODEP_DATA_COMPRESS_PAGE |
+                                                      GPMODEP_REMOVABLE_BLOCK_PAGE |
                                                       GPMODEP_CAPABILITIES_PAGE | GPMODEP_ALL_PAGES);
 static uint64_t scsi_cdrom_ms_page_flags_scsi      = (GPMODEP_UNIT_ATN_PAGE | GPMODEP_R_W_ERROR_PAGE |
                                                       GPMODEP_DISCONNECT_PAGE | GPMODEP_FORMAT_DEVICE_PAGE |
                                                       GPMODEP_CDROM_PAGE | GPMODEP_CDROM_AUDIO_PAGE |
-                                                      (1ULL << 0x0fULL) | GPMODEP_CAPABILITIES_PAGE |
-                                                      GPMODEP_ALL_PAGES);
+                                                      GPMODEP_DATA_COMPRESS_PAGE | GPMODEP_REMOVABLE_BLOCK_PAGE |
+                                                      GPMODEP_CAPABILITIES_PAGE | GPMODEP_ALL_PAGES);
 static uint64_t scsi_cdrom_ms_page_flags_sony_scsi = (GPMODEP_R_W_ERROR_PAGE | GPMODEP_DISCONNECT_PAGE |
                                                       GPMODEP_CDROM_PAGE_SONY | GPMODEP_CDROM_AUDIO_PAGE_SONY |
-                                                      (1ULL << 0x0fULL) | GPMODEP_CAPABILITIES_PAGE |
+                                                      GPMODEP_DATA_COMPRESS_PAGE | GPMODEP_CAPABILITIES_PAGE |
                                                       GPMODEP_ALL_PAGES);
 static uint64_t scsi_cdrom_ms_page_flags_cdrw      = (GPMODEP_R_W_ERROR_PAGE | GPMODEP_DISCONNECT_PAGE |
                                                        GPMODEP_FLEXIBLE_DISK_PAGE | GPMODEP_CACHING_PAGE |
+                                                       GPMODEP_REMOVABLE_BLOCK_PAGE |
                                                        GPMODEP_CDROM_PAGE_SONY | GPMODEP_CDROM_AUDIO_PAGE_SONY |
                                                        GPMODEP_CAPABILITIES_PAGE | GPMODEP_ALL_PAGES);
 
-static uint64_t scsi_cdrom_drive_status_page_flags = ((1ULL << 0x01ULL) | (1ULL << 0x02ULL) |
-                                                      (1ULL << 0x0fULL) | GPMODEP_ALL_PAGES);
+static uint64_t scsi_cdrom_drive_status_page_flags = (GPMODEP_DRIVE_STATUS_PIONEER | GPMODEP_AUDIO_STATUS_PIONEER |
+                                                      GPMODEP_DATA_COMPRESS_PAGE | GPMODEP_ALL_PAGES);
 
 static const mode_sense_pages_t scsi_cdrom_drive_status_pages = {
-    { [0x01] = { 0x01, 0x00, 0x02, 0x0f, 0xbf },    /* Drive Status Data Format */
-      [0x02] = { 0x02, 0x00, 0x01, 0x00       } }   /* Audio Play Status Format */
+    { [0x01] = { GPMODE_DRIVE_STATUS_PIONEER, 0x00, 0x02, 0x0f, 0xbf },    /* Drive Status Data Format */
+      [0x02] = { GPMODE_AUDIO_STATUS_PIONEER, 0x00, 0x01, 0x00       } }   /* Audio Play Status Format */
 };
 
 static const mode_sense_pages_t scsi_cdrom_ms_pages_default = {
@@ -173,9 +176,31 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_default = {
       [0x0f] = { 0x0f,                                0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,            0x12, 0x07, 0x00, 0x7f, 0x01, 0x0d, 0x03,
                  0x02,                                0xc2, 0x01, 0x00, 0x00, 0x00, 0x02, 0xc2,
                  0x00,                                0x00, 0x00, 0x00                         } }
+};
+
+/* NEC CDR-260 M16A (1.01), MODE SENSE tables at 41CAh and 4202h.
+ * Page 0Fh predates the ATAPI 2Ah capabilities page. Both speed fields
+ * are 0161h (353 kB/s, 2x). There are no saved pages. */
+static const mode_sense_pages_t scsi_cdrom_ms_pages_default_nec260 = {
+    { [0x01] = { GPMODE_R_W_ERROR_PAGE, 0x06, 0x00, 0x0f },
+      [0x0d] = { GPMODE_CDROM_PAGE, 0x06, 0x00, 0x09, 0x00, 0x3c, 0x00, 0x4b },
+      [0x0e] = { GPMODE_CDROM_AUDIO_PAGE, 0x0e, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
+                 0x01, 0xff, 0x02, 0xff },
+      [0x0f] = { 0x0f, 0x0e, 0x00, 0x00, 0xe7, 0x3f, 0x00, 0x00,
+                 0x01, 0x61, 0x00, 0x28, 0x01, 0x00, 0x01, 0x61 } }
+};
+
+static const mode_sense_pages_t scsi_cdrom_ms_pages_changeable_nec260 = {
+    { [0x01] = { GPMODE_R_W_ERROR_PAGE, 0x06, 0x01, 0xff },
+      [0x0d] = { GPMODE_CDROM_PAGE, 0x06, 0x00, 0x0f },
+      [0x0e] = { GPMODE_CDROM_AUDIO_PAGE, 0x0e, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                 0x03, 0xff, 0x03, 0xff },
+      [0x0f] = { 0x0f, 0x0e } }
 };
 
 static const mode_sense_pages_t scsi_cdrom_ms_pages_default_scsi = {
@@ -191,6 +216,8 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_default_scsi = {
                  0x01,                                0xff, 0x02, 0xff, 0x00, 0x00, 0x00, 0x00 },
       [0x0f] = { 0x0f,                                0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,            0x12, 0x07, 0x00, 0x7f, 0x01, 0x0d, 0x03,
                  0x02,                                0xc2, 0x01, 0x00, 0x00, 0x00, 0x02, 0xc2,
@@ -226,6 +253,8 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_changeable = {
       [0x0f] = { 0x0f,                                0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,            0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x00, 0x00, 0x00, 0x00, 0x00             } }
@@ -244,6 +273,8 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_changeable_scsi = {
                  0xff,                                0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff },
       [0x0f] = { 0x0f,                                0x14, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
                  0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,            0x12, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -288,6 +319,8 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_default_cdrw = {
       [0x0e] = { GPMODE_CDROM_AUDIO_PAGE | 0x80,   0x0e, 0x04, 0x00, 0x00, 0x00, 0x00, 0x4b,
                                                       0x01, 0xff, 0x02, 0xff, 0x00, 0x00, 0x00,
                                                       0x00 },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,           0x1c, 0x07, 0x07, 0x71, 0x6f, 0x29, 0x03,
                                                       0x0b, 0x06, 0x01, 0x00, 0x10, 0x00, 0x10,
                                                       0x8a, 0x00, 0x00, 0x0b, 0x00, 0x0b, 0x00,
@@ -317,6 +350,8 @@ static const mode_sense_pages_t scsi_cdrom_ms_pages_changeable_cdrw = {
       [0x0e] = { GPMODE_CDROM_AUDIO_PAGE | 0x80,      0x0e, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x0f, 0xff, 0x0f, 0xff, 0x00, 0x00, 0x00,
                                                       0x00 },
+      [0x1b] = { GPMODE_REMOVABLE_BLOCK_PAGE,         0x0a, 0x00, 0x00, 0x00, 0x00,
+                 0x00,                                0x00, 0x00, 0x00, 0x00, 0x00             },
       [0x2a] = { GPMODE_CAPABILITIES_PAGE,            0x1c, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
                                                       0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -405,6 +440,16 @@ scsi_cdrom_on_ide(const cdrom_t *drv)
 }
 
 static int
+scsi_cdrom_is_nec260(const cdrom_t *drv)
+{
+    if (!scsi_cdrom_on_ide(drv))
+        return 0;
+
+    const char *name = cdrom_get_internal_name(drv->type);
+    return !strcmp(name, "nec_260") || !strcmp(name, "nec_260_106");
+}
+
+static int
 scsi_cdrom_ide_channel(const cdrom_t *drv)
 {
     return (drv->bus_type == CDROM_BUS_LPT) ? ide_lpt_channel(drv->res & (PARALLEL_MAX - 1)) :
@@ -451,6 +496,7 @@ scsi_cdrom_init(scsi_cdrom_t *dev)
         scsi_cdrom_info      = 0x00000000;
         dev->drv->cd_status &= ~CD_STATUS_TRANSITION;
         dev->drv->cur_speed  = dev->drv->real_speed;
+        dev->drv->disc_speed = 0;
         if (cdrom_is_writable(dev->drv->type))
             dev->drv->cur_write_speed = 16;
         scsi_cdrom_mode_sense_load(dev);
@@ -496,6 +542,23 @@ scsi_cdrom_get_channel(void *priv, const int channel)
     return ret;
 }
 
+/* M16A 55ADh / M25E 560Bh: both selectors feed one DSP mute mask.
+ * M16A also turns down the individual attenuator for a disabled port. */
+static uint32_t
+scsi_cdrom_nec260_get_channel(void *priv, const int channel)
+{
+    const scsi_cdrom_t *dev = (scsi_cdrom_t *) priv;
+    if (!dev)
+        return channel + 1;
+
+    const uint8_t *p = dev->ms_pages_saved.pages[GPMODE_CDROM_AUDIO_PAGE];
+
+    if (dev->ms_pages_changeable.pages[GPMODE_CDROM_AUDIO_PAGE][9] && !p[channel ? 10 : 8])
+        return 0;
+
+    return (p[8] | p[10]) & (1u << channel);
+}
+
 static uint32_t
 scsi_cdrom_get_volume(void *priv, const int channel)
 {
@@ -512,6 +575,22 @@ static void
 scsi_cdrom_mode_sense_load(scsi_cdrom_t *dev)
 {
     char  file_name[512] = { 0 };
+
+    if (scsi_cdrom_is_nec260(dev->drv)) {
+        dev->ms_page_flags       = GPMODEP_R_W_ERROR_PAGE | GPMODEP_CDROM_PAGE | GPMODEP_CDROM_AUDIO_PAGE |
+                                   (1ULL << 0x0f) | GPMODEP_ALL_PAGES;
+        dev->ms_pages_default    = scsi_cdrom_ms_pages_default_nec260;
+        dev->ms_pages_changeable = scsi_cdrom_ms_pages_changeable_nec260;
+        if (!strcmp(cdrom_get_internal_name(dev->drv->type), "nec_260_106")) {
+            /* M25E keeps both 0161h speeds but has no programmable volume. */
+            dev->ms_pages_default.pages[0x0f][5]  = 0x27;
+            dev->ms_pages_default.pages[0x0f][11] = 0x02;
+            dev->ms_pages_changeable.pages[GPMODE_CDROM_AUDIO_PAGE][9]  = 0;
+            dev->ms_pages_changeable.pages[GPMODE_CDROM_AUDIO_PAGE][11] = 0;
+        }
+        dev->ms_pages_saved = dev->ms_pages_default;
+        return;
+    }
 
     memset(&dev->ms_pages_saved, 0x00, sizeof(mode_sense_pages_t));
     memcpy(&dev->ms_pages_saved, &dev->ms_pages_default,
@@ -629,6 +708,31 @@ scsi_cdrom_mode_sense_read(const scsi_cdrom_t *dev, const uint8_t pgctl,
     return ret;
 }
 
+/* What 1x is for the disc in the drive, in 1000 bytes/s. */
+static int
+scsi_cdrom_1x_kbs(const scsi_cdrom_t *dev)
+{
+    switch (dev->drv->cd_status) {
+        case CD_STATUS_DVD:
+            return 1385;
+        case CD_STATUS_HDDVD:
+        case CD_STATUS_BLURAY:
+            return 4500;
+        default:
+            return 176;
+    }
+}
+
+/* A speed as the capabilities page gives it, in 1000 bytes/s of the disc in the drive. */
+static int
+scsi_cdrom_kbs(const scsi_cdrom_t *dev, const int speed)
+{
+    if (scsi_cdrom_1x_kbs(dev) == 176)
+        return MIN((int) round(speed * 176.4), 0xffff);
+
+    return MIN(speed * scsi_cdrom_1x_kbs(dev), 0xffff);
+}
+
 static uint32_t
 scsi_cdrom_mode_sense(const scsi_cdrom_t *dev, uint8_t *buf, uint32_t pos,
                       uint8_t page, const uint8_t block_descriptor_len)
@@ -654,7 +758,7 @@ scsi_cdrom_mode_sense(const scsi_cdrom_t *dev, uint8_t *buf, uint32_t pos,
         if ((page == GPMODE_ALL_PAGES) || (page == i)) {
             const uint8_t msplen = scsi_cdrom_mode_sense_read(dev, pgctl, i, 1);
 
-            if ((dev->ms_page_flags & (1LL << ((uint64_t) i))) && msplen) {
+            if ((dev->ms_page_flags & (1ULL << ((uint64_t) i))) && msplen) {
                 buf[pos++]           = scsi_cdrom_mode_sense_read(dev, pgctl, i, 0);
                 buf[pos++]           = msplen;
 
@@ -679,29 +783,34 @@ scsi_cdrom_mode_sense(const scsi_cdrom_t *dev, uint8_t *buf, uint32_t pos,
                             else
                                 buf[pos++] = scsi_cdrom_mode_sense_read(dev, pgctl,
                                                                         i, 2 + j);
-                        } else if (cdrom_is_dvdram(dev->drv->type) && cdrom_is_dvd(dev->drv->type) &&
-                                   (i == GPMODE_CAPABILITIES_PAGE) && (j <= 1))
-                            /* DVD-RAM read (byte 2) and write (byte 3). */
-                            buf[pos++] = scsi_cdrom_mode_sense_read(dev, pgctl, i, 2 + j) | 0x20;
-                        else if ((i == GPMODE_CAPABILITIES_PAGE) && (j == 4))
+                        } else if ((i == GPMODE_CAPABILITIES_PAGE) && (j == 0)) {
+                            /* DVD-ROM read (bit 3) and DVD-RAM read (bit 5), from the drive table. */
+                            buf[pos++] = (scsi_cdrom_mode_sense_read(dev, pgctl, i, 2 + j) & ~0x28) |
+                                         (cdrom_is_dvd(dev->drv->type) ? 0x08 : 0x00) |
+                                         (cdrom_reads_media(dev->drv->type, CDROM_MEDIA_DVD_RAM) ? 0x20 : 0x00);
+                        } else if ((i == GPMODE_CAPABILITIES_PAGE) && (j == 1)) {
+                            /* DVD-RAM write (bit 5). */
+                            buf[pos++] = (scsi_cdrom_mode_sense_read(dev, pgctl, i, 2 + j) & ~0x20) |
+                                         (cdrom_is_dvdram(dev->drv->type) ? 0x20 : 0x00);
+                        } else if ((i == GPMODE_CAPABILITIES_PAGE) && (j == 4))
+                            /* Loading mechanism type 4: individual-disc changer. */
                             buf[pos++] = (scsi_cdrom_mode_sense_read(dev, pgctl, i, 2 + j) & 0x1f) |
-                                         (cdrom_is_caddy(dev->drv->type) ? 0x00 : 0x20);
+                                         (cdrom_is_nec_changer(dev->drv) ? 0x80 :
+                                          (cdrom_is_caddy(dev->drv->type) ? 0x00 : 0x20));
+                        else if ((i == GPMODE_CAPABILITIES_PAGE) && (j == 5) &&
+                                 cdrom_is_nec_changer(dev->drv))
+                            /* SSS and SDP: software selection, disc-presence sensing. */
+                            buf[pos++] = scsi_cdrom_mode_sense_read(dev, pgctl, i, 2 + j) | 0x0c;
                         else if ((i == GPMODE_CAPABILITIES_PAGE) && (j >= 6) &&
                                    (j <= 7)) {
-                            double dsp    = ((double) dev->drv->speed * 176400.0) / 1000.0;
-                            int    isp    = (int) round(dsp);
-                            if (j & 1)
-                                buf[pos++] = (isp & 0xff);
-                            else
-                                buf[pos++] = (isp >> 8);
+                            const int max_kbs = scsi_cdrom_kbs(dev, (scsi_cdrom_1x_kbs(dev) == 176) ?
+                                                                    dev->drv->speed : cdrom_get_full_speed(dev->drv));
+                            buf[pos++]        = (j & 1) ? (max_kbs & 0xff) : (max_kbs >> 8);
                         } else if ((i == GPMODE_CAPABILITIES_PAGE) && (j >= 12) &&
                                    (j <= 13)) {
-                            double dsp    = ((double) dev->drv->cur_speed * 176400.0) / 1000.0;
-                            int    isp    = (int) round(dsp);
-                            if (j & 1)
-                                buf[pos++] = (isp & 0xff);
-                            else
-                                buf[pos++] = (isp >> 8);
+                            const int cur_kbs = scsi_cdrom_kbs(dev, (scsi_cdrom_1x_kbs(dev) == 176) ?
+                                                                    dev->drv->cur_speed : cdrom_get_active_speed(dev->drv));
+                            buf[pos++]        = (j & 1) ? (cur_kbs & 0xff) : (cur_kbs >> 8);
                         } else if (cdrom_is_writable(dev->drv->type) &&
                                    (i == GPMODE_CAPABILITIES_PAGE) && (j >= 16) &&
                                    (j <= 17)) {
@@ -777,7 +886,7 @@ scsi_cdrom_update_request_length(scsi_cdrom_t *dev, int len, const int block_len
                 const double dlen     = ((double) dev->max_transfer_len) / ((double) block_len);
                 dev->max_transfer_len = ((uint16_t) floor(dlen)) * block_len;
             } else if ((dev->drv->bus_type == CDROM_BUS_ATAPI) && cdrom_drive_types[dev->drv->type].single_sector_pio) {
-                /* NECCDD.SYS expects a fresh DRQ after each sector on the early NEC 260. */
+                /* NEC_IDE.SYS and NECCDD.SYS expect a fresh DRQ for each CDR-260 sector. */
                 dev->max_transfer_len = block_len;
             } else {
                 /* Round it to the nearest 2048 bytes. */
@@ -1163,6 +1272,15 @@ scsi_cdrom_buf_free(scsi_cdrom_t *dev)
     }
 }
 
+/* The sense information field with the current block in it: high byte first. */
+static uint32_t
+scsi_cdrom_info_lba(const scsi_cdrom_t *dev)
+{
+    const uint32_t pos = dev->sector_pos;
+
+    return (pos >> 24) | ((pos >> 8) & 0x0000ff00) | ((pos << 8) & 0x00ff0000) | (pos << 24);
+}
+
 static void
 scsi_cdrom_bus_master_error(scsi_common_t *sc)
 {
@@ -1176,10 +1294,7 @@ scsi_cdrom_bus_master_error(scsi_common_t *sc)
     scsi_cdrom_log(dev->log, "Bus master error\n");
     scsi_cdrom_buf_free(dev);
     scsi_cdrom_sense_key = scsi_cdrom_asc = scsi_cdrom_ascq = 0;
-    scsi_cdrom_info      =  (dev->sector_pos >> 24)        |
-                           ((dev->sector_pos >> 16) <<  8) |
-                           ((dev->sector_pos >> 8)  << 16) |
-                           ( dev->sector_pos        << 24);
+    scsi_cdrom_info      = scsi_cdrom_info_lba(dev);
     scsi_cdrom_cmd_error(dev);
 }
 
@@ -1236,10 +1351,7 @@ scsi_cdrom_circ_error(scsi_cdrom_t *dev)
             scsi_cdrom_ascq      = 0x00;
         }
     }
-    scsi_cdrom_info      =  (dev->sector_pos >> 24)        |
-                           ((dev->sector_pos >> 16) <<  8) |
-                           ((dev->sector_pos >> 8)  << 16) |
-                           ( dev->sector_pos        << 24);
+    scsi_cdrom_info      = scsi_cdrom_info_lba(dev);
     scsi_cdrom_cmd_error(dev);
 }
 
@@ -1275,10 +1387,7 @@ scsi_cdrom_lba_out_of_range(scsi_cdrom_t *dev)
     scsi_cdrom_sense_key = SENSE_ILLEGAL_REQUEST;
     scsi_cdrom_asc       = ASC_LBA_OUT_OF_RANGE;
     scsi_cdrom_ascq      = 0;
-    scsi_cdrom_info      =  (dev->sector_pos >> 24)        |
-                           ((dev->sector_pos >> 16) <<  8) |
-                           ((dev->sector_pos >> 8)  << 16) |
-                           ( dev->sector_pos        << 24);
+    scsi_cdrom_info      = scsi_cdrom_info_lba(dev);
     scsi_cdrom_cmd_error(dev);
 }
 
@@ -1347,25 +1456,20 @@ scsi_cdrom_illegal_mode(scsi_cdrom_t *dev)
     scsi_cdrom_sense_key = SENSE_ILLEGAL_REQUEST;
     scsi_cdrom_asc       = ASC_ILLEGAL_MODE_FOR_THIS_TRACK;
     scsi_cdrom_ascq      = 0;
-    scsi_cdrom_info      =  (dev->sector_pos >> 24)        |
-                           ((dev->sector_pos >> 16) <<  8) |
-                           ((dev->sector_pos >> 8)  << 16) |
-                           ( dev->sector_pos        << 24);
+    scsi_cdrom_info      = scsi_cdrom_info_lba(dev);
     scsi_cdrom_cmd_error(dev);
 }
 
 static void
 scsi_cdrom_dump(scsi_cdrom_t *dev, const char *what, const uint8_t *buf, const int len)
 {
-    char line[128 + 1];
+    char line[16 * 3 + 1];
 
     scsi_cdrom_log(dev->log, "%s (%i bytes):\n", what, len);
 
     for (int i = 0; i < len; i += 16) {
-        int pos = 0;
-
-        for (int j = i; (j < (i + 16)) && (j < len); j++)
-            pos += snprintf(&(line[pos]), sizeof(line) - pos, "%02X ", buf[j]);
+        for (int j = 0; (j < 16) && (j < len - i); j++)
+            snprintf(&line[3 * j], 4, "%02X ", buf[i + j]);
 
         scsi_cdrom_log(dev->log, "    %04X: %s\n", i, line);
     }
@@ -1405,6 +1509,60 @@ scsi_cdrom_dvdram_writable(const scsi_cdrom_t *dev)
            (dev->drv->cd_status == CD_STATUS_DVD);
 }
 
+/* SFF-8020i 2.6 §10.8.15: READ CD with LBA FFFFFFFFh and only sub-channel
+   data selected polls the current playback position without stopping audio. */
+static int
+scsi_cdrom_is_current_subch(const uint8_t *cdb)
+{
+    return ((cdb[0] == GPCMD_READ_CD) || (cdb[0] == GPCMD_READ_CD_OLD) ||
+            (cdb[0] == GPCMD_PLAY_CD)) &&
+           (cdb[2] == 0xff) && (cdb[3] == 0xff) &&
+           (cdb[4] == 0xff) && (cdb[5] == 0xff) &&
+           (cdb[9] == 0x00) && ((cdb[10] & 0x07) != 0x00);
+}
+
+/*
+   Ends a command whose media access failed. The sense data is already set. It
+   always ends with an error: over ATAPI, a host that is told the command is
+   complete takes the data it did not get for good.
+ */
+static void
+scsi_cdrom_access_failed(scsi_cdrom_t *dev)
+{
+    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
+    dev->packet_status = PHASE_ERROR;
+    dev->callback      = 20.0 * CDROM_TIME;
+    scsi_cdrom_set_callback(dev);
+}
+
+/*
+   Whether the sectors still to read are all on the disc. If not, the command
+   fails as a whole, before any data: Windows 9x reads 8 KB at a time, also
+   across the end of the disc, and then reads the last sectors one by one.
+ */
+static int
+scsi_cdrom_check_range(scsi_cdrom_t *dev, const int type, const int vendor_type)
+{
+    /* Blocks smaller than a sector: the upper 4 bits are the divisor. */
+    const uint32_t mult   = ((type & 0x0f) >= 0x08) ? (type >> 4) : 1;
+    const uint64_t blocks = ((uint64_t) dev->drv->cdrom_capacity + 1) * mult;
+    uint64_t       end    = (uint64_t) dev->sector_pos + 1;
+
+    /* With a vendor type, the position is not a block number. */
+    if ((vendor_type == 0x00) && (dev->sector_len > 0))
+        end = (uint64_t) dev->sector_pos + (uint32_t) dev->sector_len;
+
+    if (end <= blocks)
+        return 1;
+
+    /* The sense information is the first block that is not there. */
+    if (dev->sector_pos < blocks)
+        dev->sector_pos = (uint32_t) blocks;
+
+    scsi_cdrom_lba_out_of_range(dev);
+    return 0;
+}
+
 static int
 scsi_cdrom_data(scsi_cdrom_t *dev, const int msf, const int type, const int flags,
                 const int vendor_type, const int write)
@@ -1436,10 +1594,9 @@ scsi_cdrom_data(scsi_cdrom_t *dev, const int msf, const int type, const int flag
         scsi_cdrom_info      = 0;
         scsi_cdrom_cmd_error(dev);
         ret = -1;
-    } else if (!write && (dev->sector_pos > dev->drv->cdrom_capacity)) {
-        scsi_cdrom_lba_out_of_range(dev);
+    } else if (!write && !scsi_cdrom_check_range(dev, type, vendor_type))
         ret = -1;
-    } else {
+    else {
         ret = 1;
 
         if (write) {
@@ -1532,7 +1689,8 @@ scsi_cdrom_data(scsi_cdrom_t *dev, const int msf, const int type, const int flag
                 }
 
                 dev->sector_pos++;
-                dev->drv->seek_pos = dev->sector_pos;
+                if (!scsi_cdrom_is_current_subch(dev->current_cdb))
+                    dev->drv->seek_pos = dev->sector_pos;
 
                 dev->sector_len--;
                 dev->sectors_num++;
@@ -1729,6 +1887,23 @@ scsi_cdrom_swap_in_progress(const scsi_cdrom_t *dev)
     return ((tsc - dev->transition_start) < (((TIMER_USEC >> 16) * SCSI_CDROM_SWAP_US) >> 16));
 }
 
+/*
+   A disc swapped for another is reported as a drive without a disc first,
+   then as the UNIT ATTENTION condition, so that a host polling the drive
+   (Windows does for AutoPlay, every 4 seconds on 2000) sees the old disc go.
+   A host which doesn't poll would find the new disc already there. Drivers
+   which only look at the drive when it's accessed (XDVD2) take a drive
+   without a disc at that point as a read error, so go straight to the
+   UNIT ATTENTION condition if nothing was heard from the host for this long.
+ */
+#define SCSI_CDROM_POLL_US 5000000ULL
+
+static int
+scsi_cdrom_host_silent(const uint64_t since)
+{
+    return ((tsc - since) >= (((TIMER_USEC >> 16) * SCSI_CDROM_POLL_US) >> 16));
+}
+
 static void
 scsi_cdrom_insert(void *priv)
 {
@@ -1758,6 +1933,7 @@ scsi_cdrom_insert(void *priv)
         dev->drv->cd_status |= CD_STATUS_TRANSITION;
         dev->transition_start = tsc;
         dev->swap_hold        = dev->drv->swapped;
+        dev->host_silent      = scsi_cdrom_host_silent(dev->last_command);
         dev->drv->swapped     = 0;
         scsi_cdrom_log(dev->log, "Media transition\n");
     }
@@ -1805,6 +1981,8 @@ scsi_cdrom_pre_execution_check(scsi_cdrom_t *dev, const uint8_t *cdb)
 {
     int       ready;
 
+    dev->last_command = tsc;
+
     if ((dev->pd == NULL) && (cdb[0] != GPCMD_REQUEST_SENSE) &&
         (dev->cur_lun == SCSI_LUN_USE_CDB) && (cdb[1] & 0xe0)) {
         scsi_cdrom_log(dev->log, "Attempting to execute a unknown command targeted "
@@ -1813,7 +1991,10 @@ scsi_cdrom_pre_execution_check(scsi_cdrom_t *dev, const uint8_t *cdb)
         return 0;
     }
 
-    if (!(scsi_cdrom_command_flags[cdb[0]] & IMPLEMENTED)) {
+    /* Both CDR-260 dispatchers only implement the ten-byte mode commands. */
+    if (!(scsi_cdrom_command_flags[cdb[0]] & IMPLEMENTED) ||
+        (((cdb[0] == GPCMD_MODE_SELECT_6) || (cdb[0] == GPCMD_MODE_SENSE_6)) &&
+         scsi_cdrom_is_nec260(dev->drv))) {
         scsi_cdrom_log(dev->log, "Attempting to execute unknown command %02X over %s\n",
                        cdb[0], (dev->drv->bus_type == CDROM_BUS_SCSI) ? "SCSI" : "ATAPI");
 
@@ -1842,6 +2023,10 @@ scsi_cdrom_pre_execution_check(scsi_cdrom_t *dev, const uint8_t *cdb)
         ready = 1;
         goto skip_ready_check;
     }
+
+    if ((dev->drv->cd_status & CD_STATUS_TRANSITION) && !scsi_cdrom_swap_in_progress(dev) &&
+        (dev->host_silent || scsi_cdrom_host_silent(dev->transition_start)))
+        scsi_cdrom_insert((void *) dev);
 
     if (dev->drv->cd_status & CD_STATUS_TRANSITION) {
         if ((cdb[0] == GPCMD_TEST_UNIT_READY) || (cdb[0] == GPCMD_REQUEST_SENSE) ||
@@ -2009,15 +2194,23 @@ scsi_cdrom_reset(scsi_common_t *sc)
     scsi_cdrom_t *dev = (scsi_cdrom_t *) sc;
 
     if (dev != NULL) {
+        const int legacy_atapi = scsi_cdrom_on_ide(dev->drv) && cdrom_is_legacy_atapi(dev->drv->type);
+
         scsi_cdrom_rezero(dev);
-        dev->tf->status   = 0;
-        dev->callback     = 0.0;
+        /* The CDR-260 shares the IDE task file and resets with an ATA signature. */
+        dev->tf->status = legacy_atapi ? (READY_STAT | DSC_STAT) : 0;
+        dev->callback   = 0.0;
         scsi_cdrom_set_callback(dev);
         dev->tf->phase          = 1;
-        dev->tf->request_length = 0xeb14;
+        dev->tf->request_length = legacy_atapi ? 0 : 0xeb14;
         dev->packet_status      = PHASE_NONE;
         dev->unit_attention     = 0xff;
         dev->cur_lun            = SCSI_LUN_USE_CDB;
+
+        /* A hardware reset selects slot zero on the NEC MultiSpin 4X4. */
+        if (cdrom_is_nec_changer(dev->drv) &&
+            (dev->drv->changer_slot || !dev->drv->changer_loaded))
+            (void) cdrom_changer_select(dev->id, 0);
 
         dev->drv->sector_size   = 2048;
         (void) scsi_cdrom_update_sector_flags(dev);
@@ -2129,11 +2322,14 @@ scsi_cdrom_set_speed(scsi_cdrom_t *dev, const uint8_t *cdb)
     /* Stop the audio playing. */
     cdrom_stop(dev->drv);
 
-    dev->drv->cur_speed = (cdb[3] | (cdb[2] << 8)) / 176;
-    if (dev->drv->cur_speed < 1)
-        dev->drv->cur_speed = 1;
-    else if (dev->drv->cur_speed > dev->drv->real_speed)
-        dev->drv->cur_speed = dev->drv->real_speed;
+    /* The read speed is in 1000 bytes/s: how many times 1x that is depends on the disc. */
+    const int base  = scsi_cdrom_1x_kbs(dev);
+    const int speed = MAX((cdb[3] | (cdb[2] << 8)) / base, 1);
+
+    if (base == 176)
+        dev->drv->cur_speed = MIN(speed, dev->drv->real_speed);
+    else
+        dev->drv->disc_speed = MIN(speed, cdrom_get_full_speed(dev->drv));
     if (cdrom_is_writable(dev->drv->type)) {
         dev->drv->cur_write_speed = (cdb[5] | (cdb[4] << 8)) / 176;
         if (dev->drv->cur_write_speed < 1)
@@ -2215,10 +2411,7 @@ scsi_cdrom_command_plextor(void *sc, const uint8_t *cdb, UNUSED(int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -2295,14 +2488,11 @@ scsi_cdrom_one_sector_seek(scsi_cdrom_t *dev)
 }
 
 static void
-scsi_cdrom_media_access_complete(scsi_cdrom_t *dev, const int ret)
+scsi_cdrom_media_access_failed(scsi_cdrom_t *dev)
 {
     ui_sb_update_icon(SB_CDROM | dev->id, 0);
     ui_sb_update_icon_write(SB_CDROM | dev->id, 0);
-    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-    dev->callback      = 20.0 * CDROM_TIME;
-    scsi_cdrom_set_callback(dev);
+    scsi_cdrom_access_failed(dev);
 }
 
 static void
@@ -2325,7 +2515,7 @@ scsi_cdrom_read(scsi_common_t *sc)
         ui_sb_update_icon(SB_CDROM | dev->id,
                           (dev->packet_status != PHASE_COMPLETE));
     } else
-        scsi_cdrom_media_access_complete(dev, ret);
+        scsi_cdrom_media_access_failed(dev);
 }
 
 static void
@@ -2348,7 +2538,7 @@ scsi_cdrom_write(scsi_common_t *sc)
         ui_sb_update_icon_write(SB_CDROM | dev->id,
                                 (dev->packet_status != PHASE_COMPLETE));
     } else
-        scsi_cdrom_media_access_complete(dev, ret);
+        scsi_cdrom_media_access_failed(dev);
 }
 
 static uint8_t
@@ -2371,7 +2561,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
             cmd_stat = 1;
             alloc_length = 2852;
 
-            if (dev->drv->cd_status <= CD_STATUS_DVD) {
+            if (!CD_STATUS_IS_AUDIO(dev->drv->cd_status)) {
                 scsi_cdrom_illegal_mode(dev);
                 break;
             }
@@ -2414,10 +2604,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -2489,10 +2676,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -2542,7 +2726,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_READ_SUBCHANNEL_SONY:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             max_len = cdb[7];
             max_len <<= 8;
@@ -2610,10 +2794,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
                     ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -2672,7 +2853,7 @@ scsi_cdrom_command_dec_sony_texel(void *sc, const uint8_t *cdb, int32_t *BufLen)
                 const int     pos = cdb[4];
 
                 if ((dev->drv->image_path[0] == 0x00) ||
-                    (dev->drv->cd_status <= CD_STATUS_DVD))
+                    !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                     scsi_cdrom_illegal_mode(dev);
                 else {
                     /* In this case, len is unused so just pass a fixed value of 1 intead. */
@@ -2902,10 +3083,7 @@ scsi_cdrom_command_nec(void *sc, const uint8_t *cdb, int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -2932,7 +3110,7 @@ scsi_cdrom_command_nec(void *sc, const uint8_t *cdb, int32_t *BufLen)
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
             dev->was_cached = 0;
 
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD))
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                 scsi_cdrom_illegal_mode(dev);
             else {
                 pos                 = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
@@ -2951,7 +3129,7 @@ scsi_cdrom_command_nec(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_PLAY_AUDIO_NEC:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD))
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                 ret = 0;
             else {
                 pos = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
@@ -2995,7 +3173,7 @@ scsi_cdrom_command_nec(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_READ_SUBCODEQ_PLAYING_STATUS_NEC:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             alloc_length = cdb[1] & 0x1f;
             len          = 10;
@@ -3036,10 +3214,10 @@ scsi_cdrom_command_nec(void *sc, const uint8_t *cdb, int32_t *BufLen)
                 len = 22;
 
             scsi_cdrom_buf_alloc(dev, len);
+            memset(dev->buffer, 0x00, len);
 
             if (dev->drv->ops == NULL) {
                 /* No disc: report an empty TOC instead of failing, the PC-98 driver probes with this. */
-                memset(dev->buffer, 0x00, len);
                 len = 4;
                 scsi_cdrom_set_buf_len(dev, BufLen, &len);
                 scsi_cdrom_data_command_finish(dev, len, len, len, 0);
@@ -3092,7 +3270,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
             cmd_stat = 1;
             alloc_length = 2852;
 
-            if (dev->drv->cd_status <= CD_STATUS_DVD) {
+            if (!CD_STATUS_IS_AUDIO(dev->drv->cd_status)) {
                 scsi_cdrom_illegal_mode(dev);
                 break;
             }
@@ -3135,10 +3313,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -3212,10 +3387,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
                     else
                         ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -3260,7 +3432,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_READ_SUBCODEQ_PIONEER:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             alloc_length = cdb[7];
             alloc_length <<= 8;
@@ -3293,7 +3465,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
             dev->was_cached = 0;
 
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD))
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                 scsi_cdrom_illegal_mode(dev);
             else {
                 pos                 = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
@@ -3312,7 +3484,7 @@ scsi_cdrom_command_pioneer(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_PLAY_AUDIO_PIONEER:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD))
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                 ret = 0;
             else {
                 pos = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
@@ -3432,7 +3604,7 @@ scsi_cdrom_command_toshiba(void *sc, const uint8_t *cdb, int32_t *BufLen)
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
             dev->was_cached = 0;
 
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD)) {
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status)) {
                 scsi_cdrom_illegal_mode(dev);
                 break;
             }
@@ -3452,7 +3624,7 @@ scsi_cdrom_command_toshiba(void *sc, const uint8_t *cdb, int32_t *BufLen)
         case GPCMD_PLAY_AUDIO_TOSHIBA:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
 
-            if ((dev->drv->image_path[0] == 0x00) || (dev->drv->cd_status <= CD_STATUS_DVD))
+            if ((dev->drv->image_path[0] == 0x00) || !CD_STATUS_IS_AUDIO(dev->drv->cd_status))
                 scsi_cdrom_illegal_mode(dev);
             else {
                 pos = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
@@ -3490,7 +3662,7 @@ scsi_cdrom_command_toshiba(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_READ_SUBCODEQ_PLAYING_STATUS_TOSHIBA:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             alloc_length = cdb[1] & 0x1f;
             len          = 10;
@@ -3542,7 +3714,7 @@ scsi_cdrom_command_toshiba(void *sc, const uint8_t *cdb, int32_t *BufLen)
 
         case GPCMD_READ_CDROM_MODE_TOSHIBA:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             scsi_cdrom_buf_alloc(dev, 1);
 
@@ -4227,7 +4399,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
             dev->was_cached = 0;
 
             if ((dev->drv->image_path[0] == 0x00) ||
-                (dev->drv->cd_status <= CD_STATUS_DVD)) {
+                !CD_STATUS_IS_AUDIO(dev->drv->cd_status)) {
                 scsi_cdrom_illegal_mode(dev);
                 break;
             }
@@ -4244,19 +4416,65 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                 scsi_cdrom_illegal_mode(dev);
             break;
 
-        case GPCMD_MECHANISM_STATUS:
+        case GPCMD_MECHANISM_STATUS: {
+            const int changer = cdrom_is_nec_changer(dev->drv);
+            const int response_len = changer ? (8 + 4 * NEC_CHANGER_SLOTS) : 8;
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            len = (cdb[7] << 16) | (cdb[8] << 8) | cdb[9];
-
-            scsi_cdrom_buf_alloc(dev, 8);
-
+            /* SFF-8020i allocation length uses bytes 8-9. */
+            len = (cdb[8] << 8) | cdb[9];
+            scsi_cdrom_buf_alloc(dev, response_len);
             scsi_cdrom_set_buf_len(dev, BufLen, &len);
-
-            memset(dev->buffer, 0, 8);
-            dev->buffer[5] = 1;
-
-            scsi_cdrom_data_command_finish(dev, 8, 8, len, 0);
+            memset(dev->buffer, 0, response_len);
+            dev->buffer[5] = changer ? NEC_CHANGER_SLOTS : 1;
+            if (changer) {
+                dev->buffer[0] = dev->drv->changer_slot & 0x1f;
+                dev->buffer[7] = NEC_CHANGER_SLOTS * 4;
+                for (int slot = 0; slot < NEC_CHANGER_SLOTS; slot++) {
+                    dev->buffer[8 + slot * 4] =
+                        (dev->drv->changer_images[slot][0] ? 0x80 : 0x00) |
+                        (dev->drv->changer_changed[slot] ? 0x01 : 0x00);
+                }
+            }
+            scsi_cdrom_data_command_finish(dev, response_len, response_len, len, 0);
             break;
+        }
+
+        case 0xa6: { /* ATAPI LOAD/UNLOAD CD: NEC MultiSpin */
+            if (!cdrom_is_nec_changer(dev->drv)) {
+                scsi_cdrom_illegal_opcode(dev, cdb[0]);
+                break;
+            }
+            if ((cdb[1] & ~0x01) || (cdb[4] & ~0x03)) {
+                scsi_cdrom_invalid_field(dev, cdb[4]);
+                break;
+            }
+            const int action = cdb[4] & 0x03;
+            if (action == 3) {
+                if (cdb[8] >= NEC_CHANGER_SLOTS) {
+                    scsi_cdrom_invalid_field(dev, cdb[8]);
+                    break;
+                }
+                (void) cdrom_changer_select(dev->id, cdb[8]);
+                if (dev->drv->ops == NULL) {
+                    scsi_cdrom_not_ready(dev);
+                    break;
+                }
+            } else if (action == 2) {
+                if (!dev->drv->changer_loaded || (dev->drv->ops == NULL)) {
+                    scsi_cdrom_invalid_field(dev, cdb[8]);
+                    break;
+                }
+                cdrom_changer_unload(dev->id);
+            } else if (action == 1) {
+                scsi_cdrom_invalid_field(dev, cdb[4]);
+                break;
+            } else {
+                cdrom_stop(dev->drv);
+            }
+            scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
+            scsi_cdrom_command_complete(dev);
+            break;
+        }
 
         case GPCMD_READ_TOC_PMA_ATIP:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
@@ -4415,10 +4633,11 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                                           (cdb[4] << 8) | cdb[5];
                     }
 
-                    if (((cdb[9] & 0xf8) == 0x08) || ((cdb[9] == 0x00) &&
-                        ((cdb[10] & 0x07) != 0x00))) {
-                        /* Illegal mode */
-                        scsi_cdrom_invalid_field(dev, cdb[9]);
+                    if (((cdb[9] & 0xf8) == 0x08) ||
+                        ((cdb[9] == 0x00) && (((cdb[10] & 0x07) == 0x03) ||
+                                              ((cdb[10] & 0x07) > 0x04)))) {
+                        /* Illegal mode or reserved sub-channel selection. */
+                        scsi_cdrom_invalid_field(dev, (cdb[9] == 0x00) ? cdb[10] : cdb[9]);
                         ret = 0;
                     } else if ((cdb[9] == 0x00) && ((cdb[10] & 0x07) == 0x00))
                         /*
@@ -4426,6 +4645,16 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                            non-data command.
                          */
                         dev->sector_len = 0;
+                    else if (!msf && scsi_cdrom_is_current_subch(cdb) && (dev->sector_len > 0)) {
+                        if (dev->drv->cd_status == CD_STATUS_PLAYING)
+                            dev->sector_pos = dev->drv->audio_handed ?
+                                              dev->drv->audio_sector : dev->drv->seek_pos;
+                        else {
+                            scsi_cdrom_error_common(dev, SENSE_ILLEGAL_REQUEST,
+                                                    ASC_PLAY_NOT_IN_PROGRESS, 0x00, 0x00000000);
+                            ret = 0;
+                        }
+                    }
                     break;
 
                 default:
@@ -4440,11 +4669,13 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                     dev->packet_len = max_len * alloc_length;
                     scsi_cdrom_buf_alloc(dev, dev->packet_len);
 
-                    scsi_cdrom_calculate_seek_diff(dev, pos);
-                    dev->drv->seek_pos  = dev->sector_pos;
+                    if (!scsi_cdrom_is_current_subch(cdb)) {
+                        scsi_cdrom_calculate_seek_diff(dev, pos);
+                        dev->drv->seek_pos  = dev->sector_pos;
 
-                    /* Any of these commands stop the audio playing. */
-                    cdrom_stop(dev->drv);
+                        /* Any of these commands stop the audio playing. */
+                        cdrom_stop(dev->drv);
+                    }
 
                     if (dev->use_cdb_9 &&
                         ((dev->current_cdb[0] == GPCMD_READ_10) ||
@@ -4474,10 +4705,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                         else
                             ui_sb_update_icon(SB_CDROM | dev->id, 0);
                     } else {
-                        scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                        dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                        dev->callback      = 20.0 * CDROM_TIME;
-                        scsi_cdrom_set_callback(dev);
+                        scsi_cdrom_access_failed(dev);
                     }
                 } else {
                     scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -4551,10 +4779,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
 
                     ui_sb_update_icon(SB_CDROM | dev->id, 0);
                 } else {
-                    scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
-                    dev->packet_status = (ret < 0) ? PHASE_ERROR : PHASE_COMPLETE;
-                    dev->callback      = 20.0 * CDROM_TIME;
-                    scsi_cdrom_set_callback(dev);
+                    scsi_cdrom_access_failed(dev);
                 }
             } else {
                 scsi_cdrom_set_phase(dev, SCSI_PHASE_STATUS);
@@ -4567,6 +4792,11 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
 
         case GPCMD_MODE_SENSE_6:
         case GPCMD_MODE_SENSE_10:
+            /* The CDR-260 rejects page zero and saved values (PC = 3). */
+            if (scsi_cdrom_is_nec260(dev->drv) && (!cdb[2] || ((cdb[2] & 0xc0) == 0xc0))) {
+                scsi_cdrom_invalid_field(dev, cdb[2]);
+                break;
+            }
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
 
             if (scsi_cdrom_on_ide(dev->drv))
@@ -4587,7 +4817,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                if applicable, the block descriptor.
              */
             if (!cdb[2] || (dev->ms_page_flags &
-                            (1LL << (uint64_t) (cdb[2] & 0x3f)))) {
+                            (1ULL << (uint64_t) (cdb[2] & 0x3f)))) {
                 memset(dev->buffer, 0, len);
                 alloc_length = len;
 
@@ -4692,6 +4922,10 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
 
         case GPCMD_MODE_SELECT_6:
         case GPCMD_MODE_SELECT_10:
+            if (scsi_cdrom_is_nec260(dev->drv) && (((cdb[1] & 0x11) != 0x10) || cdb[7])) {
+                scsi_cdrom_invalid_field(dev, cdb[7] ? cdb[7] : cdb[1]);
+                break;
+            }
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_OUT);
 
             if (dev->current_cdb[0] == GPCMD_MODE_SELECT_6) {
@@ -4966,11 +5200,11 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                     alloc_length += 4;
                     b += 4;
 
-                    for (uint8_t i = 0; i < max_profiles; i++) {
+                    for (int i = 0; i < max_profiles; i++) {
                         b[0] = (local_profiles[i] >> 8) & 0xff;
                         b[1] = local_profiles[i] & 0xff;
 
-                        if (ret == (int)i)
+                        if (ret == i)
                             b[2] |= 1;
 
                         alloc_length += 4;
@@ -5422,7 +5656,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
             }
 
             if (ret && (dev->drv->image_path[0] != 0x00) &&
-                (dev->drv->cd_status > CD_STATUS_DVD)) {
+                CD_STATUS_IS_AUDIO(dev->drv->cd_status)) {
                 ret                   = cdrom_audio_play(dev->drv, pos, len, msf);
 
                 dev->sector_pos       = dev->drv->seek_pos;
@@ -5437,7 +5671,7 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
 
         case GPCMD_READ_SUBCHANNEL:
             scsi_cdrom_set_phase(dev, SCSI_PHASE_DATA_IN);
-            dev->was_cached = (dev->drv->cached_sector != -1);
+            dev->was_cached = cdrom_position_cached(dev->drv);
 
             max_len = cdb[7];
             max_len <<= 8;
@@ -5665,8 +5899,11 @@ scsi_cdrom_command(scsi_common_t *sc, const uint8_t *cdb)
                 dev->buffer[1] = 0x80;    /* Removable */
 
                 if (dev->drv->bus_type == CDROM_BUS_SCSI) {
-                    dev->buffer[2] = (dev->ven_cmd == scsi_cdrom_command_nec) ?
-                                     0x00 : cdrom_get_scsi_std(dev->drv->type);
+                    dev->buffer[2] = cdrom_get_scsi_std(dev->drv->type);
+
+                    /* The NEC -75 and -77 manuals give the version of these SCSI-1 drives as 0. */
+                    if ((dev->ven_cmd == scsi_cdrom_command_nec) && (dev->buffer[2] < 0x02))
+                        dev->buffer[2] = 0x00;
 
                     if (dev->drv->is_toshiba)
                         /* Linked Command and Relative Addressing supported */
@@ -6172,6 +6409,66 @@ scsi_cdrom_philips_subchannel(scsi_cdrom_t *dev, const uint8_t format)
     }
 }
 
+/* M16A 5453h / M25E 54DAh stage the entire MODE SELECT list before
+ * changing any settings. The audio page accepts more than its changeable
+ * mask suggests, including SOTC and both volume bytes on M25E. */
+static int
+scsi_cdrom_nec260_mode_select(scsi_cdrom_t *dev, unsigned len)
+{
+    const uint8_t *buf   = dev->buffer;
+    const uint8_t *error = NULL;
+    const uint8_t *cd    = NULL;
+    const uint8_t *audio = NULL;
+
+    if (len < 8 || buf[0] || buf[1] || buf[3] || buf[4] || buf[5] || buf[6] || buf[7])
+        return 0;
+
+    for (unsigned pos = 8; pos < len; ) {
+        const uint8_t *p = &buf[pos];
+        const unsigned size = (p[0] == GPMODE_CDROM_AUDIO_PAGE) ? 16 : 8;
+
+        if ((size > len - pos) || (p[1] != size - 2))
+            return 0;
+
+        switch (p[0]) {
+            case GPMODE_R_W_ERROR_PAGE:
+                if (p[4] || p[5] || p[6] || p[7])
+                    return 0;
+                error = p;
+                break;
+            case GPMODE_CDROM_PAGE:
+                if (p[2] || (p[3] > 15) || memcmp(p + 4, dev->ms_pages_default.pages[GPMODE_CDROM_PAGE] + 4, 4))
+                    return 0;
+                cd = p;
+                break;
+            case GPMODE_CDROM_AUDIO_PAGE:
+                if (((p[2] != 0x04) && (p[2] != 0x06)) || p[3] || p[4] || p[5] || p[6] || p[7] ||
+                    (p[8] > 2) || (p[10] > 2) || p[12] || p[13] || p[14] || p[15])
+                    return 0;
+                audio = p;
+                break;
+            default:
+                return 0;
+        }
+        pos += size;
+    }
+
+    if (error) {
+        dev->ms_pages_saved.pages[GPMODE_R_W_ERROR_PAGE][2] = error[2] & 1;
+        dev->ms_pages_saved.pages[GPMODE_R_W_ERROR_PAGE][3] = error[3];
+    }
+    if (cd)
+        dev->ms_pages_saved.pages[GPMODE_CDROM_PAGE][3] = cd[3];
+    if (audio) {
+        uint8_t *saved = dev->ms_pages_saved.pages[GPMODE_CDROM_AUDIO_PAGE];
+        memcpy(saved, audio, 16);
+        if (!dev->ms_pages_changeable.pages[GPMODE_CDROM_AUDIO_PAGE][9])
+            saved[9] = saved[11] = 0xff;
+    }
+
+    return 1;
+}
+
 /* The command second phase function, needed for Mode Select. */
 static uint8_t
 scsi_cdrom_phase_data_out(scsi_common_t *sc)
@@ -6201,6 +6498,14 @@ scsi_cdrom_phase_data_out(scsi_common_t *sc)
                 param_list_len = dev->current_cdb[7];
                 param_list_len <<= 8;
                 param_list_len |= dev->current_cdb[8];
+                if (scsi_cdrom_is_nec260(dev->drv)) {
+                    if (!scsi_cdrom_nec260_mode_select(dev, param_list_len)) {
+                        scsi_cdrom_invalid_field_pl(dev, 0);
+                        scsi_cdrom_buf_free(dev);
+                        return 0;
+                    }
+                    break;
+                }
             } else {
                 hdr_len        = 4;
                 param_list_len = dev->current_cdb[4];
@@ -6604,7 +6909,7 @@ scsi_cdrom_drive_reset(const int c)
 
     drv->insert        = scsi_cdrom_insert;
     drv->get_volume    = scsi_cdrom_get_volume;
-    drv->get_channel   = scsi_cdrom_get_channel;
+    drv->get_channel   = scsi_cdrom_is_nec260(drv) ? scsi_cdrom_nec260_get_channel : scsi_cdrom_get_channel;
     drv->close         = scsi_cdrom_close;
     drv->insert_blank     = scsi_cdrom_insert_blank;
 

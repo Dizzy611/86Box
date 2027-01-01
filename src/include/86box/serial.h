@@ -233,6 +233,10 @@ typedef struct serial_s {
     void   *lsr_priv;
     uint8_t lsr_told; /* The LSR lsr_callback was last told of. */
 
+    /* Where the interrupt output goes if not to an IRQ, as on a PC Card. */
+    void (*irq_callback)(int level, void *priv);
+    void  *irq_priv;
+
     /* The chip's end of the seam: backend, device callbacks and the ops the
        device side reaches this chip through. Owned by the chip, so it goes
        away with it. */
@@ -261,7 +265,11 @@ typedef struct ser_port_s {
     serial_t *serial;
 } ser_port_t;
 
-extern ser_port_t com_ports[SERIAL_MAX];
+/* After the COM ports, one for the UART of a card in each PC Card socket. */
+#define SERIAL_SOCKETS 4
+#define SERIAL_PORTS   (SERIAL_MAX + SERIAL_SOCKETS)
+
+extern ser_port_t com_ports[SERIAL_PORTS];
 
 /* Storage for an in-machine device's callbacks; owned by serial_host.c. */
 extern void serial_device_attach(int port);
@@ -323,6 +331,13 @@ extern void      serial_reset_port(serial_t *dev);
 extern uint8_t   serial_read(uint16_t addr, void *priv);
 extern void      serial_write(uint16_t addr, uint8_t val, void *priv);
 extern void      serial_device_timeout(void *priv);
+
+/* The 16550 of a card in PC Card socket socket, which is not in the device list:
+   it comes and goes with the card. The card hands serial_read() and serial_write()
+   its accesses, and gets the interrupt output. */
+extern serial_t *serial_card_open(int socket, void (*irq_callback)(int level, void *priv), void *priv);
+extern void      serial_card_reset(serial_t *dev);
+extern void      serial_card_close(serial_t *dev);
 extern void      serial_set_cts(serial_t *dev, uint8_t enabled);
 extern void      serial_set_dsr(serial_t *dev, uint8_t enabled);
 extern void      serial_set_dcd(serial_t *dev, uint8_t enabled);
@@ -343,6 +358,10 @@ extern void      serial_set_lsr_callback(serial_t *dev, void (*callback)(serial_
 /* ------------------------------------------------------------------------ */
 
 extern int             serial_board_get_ndev(void);
+extern int             serial_board_is_valid(int m, int board);
+extern int             serial_board_get_ports(int m, int board);
+extern int             serial_default_ports(int m);
+extern int             serial_board_get_default(int m, int enabled);
 extern const device_t *serial_board_get_uart(int board);
 extern const device_t *serial_board_get_device(int board);
 extern const char     *serial_board_get_internal_name(int board);
@@ -352,6 +371,7 @@ extern const device_t  ibm_pc_serial_8250_device;
 extern const device_t  isa_serial_16550_device;
 extern const device_t  pc9861k_device;
 extern const device_t  robotron_ask_device;
+extern const device_t  ibm_mca_serial_device;
 
 /* ------------------------------------------------------------------------ */
 /* Intel 8251A                                                              */
@@ -372,9 +392,12 @@ typedef void (*i8251_line_cb)(void *opaque, int level);
 #define I8251_ST_SYNDET  0x40
 #define I8251_ST_DSR     0x80
 
-/* Board-owned use: create the chip with device_add_params() and local's low
-   byte at 0xff (no COM port), wire the ports through the _ctl accessors and
-   pick the chip's seam up with i8251_endpoint(). */
+/* Board-owned use: create the chip with i8251_create() (or device_add_params()
+   with local's low byte at 0xff, no COM port), wire the ports through the _ctl
+   accessors and pick the chip's seam up with i8251_endpoint(). */
+extern void     *i8251_create(void);
+extern void      i8251_destroy(void *priv);
+extern void      i8251_reset_chip(void *priv);
 extern uint8_t   i8251_read(uint16_t addr, void *priv);
 extern void      i8251_write(uint16_t addr, uint8_t val, void *priv);
 extern uint8_t   i8251_read_ctl(void *priv, int control);
@@ -390,6 +413,8 @@ extern void      i8251_set_status_callbacks(void *priv, void *opaque, i8251_line
                                             i8251_line_cb txrdy_cb, i8251_line_cb txempty_cb);
 extern void      i8251_set_irq(void *priv, int irq_mask);
 extern void      i8251_set_clock(void *priv, double hz);
+/* The time one character takes on the line, in microseconds. */
+extern double    i8251_get_char_period(void *priv);
 
 /* ------------------------------------------------------------------------ */
 /* Signetics SCN2661                                                        */

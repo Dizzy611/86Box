@@ -16,53 +16,51 @@
 
 #include <QWidget>
 
-#include <vector>
-
-#include "qt_slirpforwardingdialog.hpp"
-
 extern "C" {
 #include <86box/pcmcia.h>
 }
 
+class NetLinkOptions;
 class QComboBox;
-class QGroupBox;
-class QLabel;
 class QPushButton;
+class QTabWidget;
 
 class SettingsPcmcia : public QWidget {
     Q_OBJECT
 
 public:
     explicit SettingsPcmcia(QWidget *parent = nullptr);
+    ~SettingsPcmcia() override;
 
     int  changed();
     void save(int soft);
-    int  socketCard(int s) const;   /* the card chosen now; 0 with the controller off */
+    int  socketCard(int s) const;   /* the card chosen now; 0 in a socket that is not there */
+    void refresh();
 
 public slots:
     void onCurrentMachineChanged(int machineId);
 
+signals:
+    /* A USB card chosen for a socket, or no longer: the machine's USB bus
+       comes or goes, as with a PCI USB card on the Ports page. */
+    void usbBusChanged(int machineId);
+
 private:
     struct Socket {
-        QGroupBox   *group;
-        QComboBox   *card;
-        QPushButton *configure;
-        QLabel      *netLabel;
-        QComboBox   *netType;
-        QLabel      *hostLabel;
-        QComboBox   *host;
-        QPushButton *slirpFwd;
-        int          cfgChanged = 0;
+        QWidget        *tab;
+        QComboBox      *card;
+        QPushButton    *configure;
+        NetLinkOptions *net;
+        int             cfgChanged = 0;
+        int             wanted     = 0; /* the card last picked, even if it does not fit now */
     };
 
-    /* SLiRP port forwarding rules accepted from the dialog, written to
-       the configuration only when the settings are saved. */
-    bool                              fwdChanged[PCMCIA_SOCKETS] = { false, false };
-    std::vector<SlirpForwardingDialog::Rule> fwdNew[PCMCIA_SOCKETS];
-
     void updateSocket(int s);
+    void updateCards(int s);
+    int  socketCount() const; /* with the chosen machine and controller */
+    int  cardToSave(int s) const;
+    void updateUsbBus();
     void updateState();
-    int  hostIndex(int s) const;
     bool cardSettingsChanged(int s) const;
 
     bool controllerOn() const;   /* a bridge chosen, and the machine has its bus */
@@ -70,10 +68,14 @@ private:
     void updateInternalItem(int m); /* list "Internal device" only where machine m has one */
 
     int          machineId { -1 }; /* -1 until the first onCurrentMachineChanged() */
+    QTabWidget  *tabs;
     QComboBox   *controller;
     QPushButton *controllerConfigure;
     int          controllerCfgChanged = 0;
     Socket       sock[PCMCIA_SOCKETS];
+
+    SettingsCompleter *scController;
+    SettingsCompleter *scSockets[PCMCIA_SOCKETS];
 };
 
 #endif // QT_SETTINGSPCMCIA_HPP

@@ -65,9 +65,10 @@
 #define NET_QUEUE_MASK     (NET_QUEUE_CAPACITY - 1)
 #define NET_QUEUE_COUNT    4
 #define NET_CARD_MAX       4
-/* After the four adapters of the Network settings, a link for each PC Card
-   socket (pcmcia.c), so a PC network card has its own. */
-#define NET_CONF_MAX       (NET_CARD_MAX + 2)
+/* After the four adapters of the Network settings, a link for each of the
+   four PC Card sockets (pcmcia.c's PCMCIA_SOCKETS), so a PC network card has
+   its own. */
+#define NET_CONF_MAX       (NET_CARD_MAX + 4)
 #define NET_HOST_INTF_MAX  64
 
 /* SLiRP port forwarding rules are stored in their own configuration file
@@ -214,6 +215,7 @@ extern netcard_t *network_attach(void *card_drv, uint8_t *mac, NETRXCB rx, NETSE
 extern netcard_t *network_attach_modem(void *card_drv, uint8_t *mac, NETRXCB rx);
 extern void       netcard_close(netcard_t *card);
 extern void       network_close(void);
+extern void       network_pre_reset(void);
 extern void       network_reset(void);
 extern int        network_available(void);
 extern void       network_tx(netcard_t *card, uint8_t *, int);
@@ -225,6 +227,8 @@ extern int net_tap_prepare(void);
 
 extern void            network_connect(int id, int connect);
 extern int             network_is_connected(int id);
+extern const uint8_t  *network_get_mac(int id);
+extern const char     *network_type_get_internal_name(int net_type);
 extern int             network_dev_available(int);
 extern int             network_dev_to_id(char *);
 extern int             network_card_available(int);
@@ -262,6 +266,9 @@ extern const device_t threec905_onboard_device;
 extern const device_t threec905b_device;
 extern const device_t threec905b_onboard_device;
 
+/* Dayna */
+extern const device_t daynaport_device;
+
 /* Novell NE2000 and compatibles */
 extern const device_t ne1000_device;
 extern const device_t ne1000_compat_device;
@@ -293,6 +300,10 @@ extern const device_t pcnet_am79c972_device;
 extern const device_t pcnet_am79c975_device;
 extern const device_t pcnet_am79c973_onboard_device;
 extern const device_t pcnet_am79c974_device;
+
+/* Crystal CS8900A */
+extern const device_t cs8900a_device;
+extern const device_t tseth10_device;
 
 /* LPT */
 extern const device_t pe1_device;

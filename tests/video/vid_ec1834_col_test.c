@@ -71,6 +71,18 @@ void timer_add(pc_timer_t *timer, void (*callback)(void *priv), void *priv, int 
 void timer_enable(pc_timer_t *timer) { timer->flags |= TIMER_ENABLED; }
 void timer_disable(pc_timer_t *timer) { timer->flags &= ~TIMER_ENABLED; }
 
+static const char *microcode_path;
+int device_get_config_int(const char *name)
+{
+    CHECK(!strcmp(name, "gdc_microcode"), "unexpected setting %s", name);
+    return microcode_path && *microcode_path;
+}
+void always_log(const char *fmt, ...) { (void) fmt; }
+FILE *rom_fopen(const char *path, char *mode)
+{
+    CHECK(!strcmp(path, UPD7220_ROM_PATH), "unexpected ROM %s", path);
+    return microcode_path ? fopen(microcode_path, mode) : NULL;
+}
 int rom_present(const char *fn) { (void) fn; return 1; }
 int rom_init(rom_t *rom, const char *fn, uint32_t address, int size, int mask, int file_offset, uint32_t flags)
 {
@@ -463,8 +475,19 @@ test_init(void)
     set_mode(3, 0x00);
     CHECK(!(port_in(0x3da) & 0xf6), "status %02X", port_in(0x3da));
     load_palette();
+    /* Bits 0 to 3 of 3DEh are the line then, but select planes as well: the
+       words read go to planes 2 and 3 with line 7, and back with line 15. */
+    memset(col->vram[2], 0xa5, 256);
+    memset(col->vram[3], 0x5a, 256);
     load_font();
     CHECK(!memcmp(col->chargen, font, sizeof(font)), "character generator contents");
+    for (int code = 0; code < 256; code++) {
+        for (int p = 0; p < 4; p++) {
+            const uint8_t expect = (p & 1) ? 7 : code;
+
+            CHECK(col->vram[p][code] == expect, "plane %d, code %02X after loading: %02X", p, code, col->vram[p][code]);
+        }
+    }
 
     /* The BIOS's power-on test: with the display off, both blanking bits must
        come and go within 65536 polls. */
@@ -747,6 +770,16 @@ test_planes(const char *dir)
     run_frame();
     compare_planes(0, 480, 0, 1, "640x480");
 
+    /* Drivers go to mixed mode for a fast fill while the picture is shown. Its
+       areas count as characters, but the address keeps all its bits. */
+    gdc_cmd(0x0f, 1, 0x04);
+    gdc_cmd(0x47, 1, 80);
+    run_frame();
+    compare_planes(0, 480, 0, 1, "640x480 in mixed mode");
+    gdc_char_mode(0);
+    run_frame();
+    compare_planes(0, 480, 0, 1, "640x480 after mixed mode");
+
     /* A new start address waits for the next frame. */
     while (col->line != 200)
         run_clocks(50);
@@ -781,11 +814,12 @@ test_planes(const char *dir)
     CHECK((pixel(8, 8) == 0) && (pixel(301, 77) == 0), "graphics bit in 640x480");
 }
 
-/* The manual's table: which planes a value of the control register writes. */
+/* The table in section 7.19.4.7 of the DCP manual: which planes a value of the
+   control register writes. An EC 1834 agrees, except for 4 and 12. */
 static void
 test_plane_select(void)
 {
-    static const uint8_t written[16] = { 0, 1, 2, 3, 0, 5, 10, 15, 0, 4, 8, 12, 0, 5, 10, 15 };
+    static const uint8_t written[16] = { 0, 1, 2, 3, 0, 0, 0, 15, 0, 4, 8, 12, 0, 0, 0, 15 };
 
     set_mode(8, 0x0f);
     gdc_char_mode(1);
@@ -805,6 +839,14 @@ test_plane_select(void)
             data[i] = port_in(0x3d2);
         }
         CHECK((data[0] == (0x10 + group)) && (data[1] == (0x11 + group)), "read with %d: %02X %02X", sel, data[0], data[1]);
+
+        /* The board writes the word back into the selected planes. */
+        for (int p = 0; p < 4; p++) {
+            const uint8_t expect = 0x10 + ((written[sel] & (1 << p)) ? (group + (p & 1)) : p);
+
+            CHECK(col->vram[p][0x9abc] == expect, "read with %d, plane %d after it: %02X", sel, p, col->vram[p][0x9abc]);
+            col->vram[p][0x9abc] = 0x10 + p;
+        }
 
         gdc_cmd(0x49, 3, 0xbc, 0x9a, 0);
         gdc_cmd(0x4a, 2, 0xff, 0xff);
@@ -922,7 +964,11 @@ main(int argc, char **argv)
         bitmap->line[y] = calloc(2048, sizeof(uint32_t));
     monitor.target_buffer = bitmap;
 
-    col = ec1834_col_init(NULL);
+    CHECK(ec1834_col_device.config && !strcmp(ec1834_col_device.config[0].name, "gdc_microcode") &&
+          ec1834_col_device.config[0].default_int == 0, "GDC setting");
+    microcode_path = getenv("UPD7220_TEST_ROM");
+    col            = ec1834_col_init(NULL);
+    CHECK(!!col->gdc.control[0x40] == (microcode_path && *microcode_path), "GDC processor selection");
     test_init();
     test_alpha(dir);
     test_cursor_blink();

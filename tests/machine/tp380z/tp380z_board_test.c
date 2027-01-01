@@ -48,7 +48,6 @@ int             bios_only              = 0;
 int             machine                = 0;
 int             gfxcard[GFXCARD_MAX]   = { 0 };
 int             sound_card_current[4]  = { 0 };
-int             pcmcia_enabled         = 0;
 int             pcmcia_controller_type = 0;
 uint32_t        biosmask               = 0x7ffff;
 uint8_t        *rom                    = NULL;
@@ -204,7 +203,6 @@ void machine_at_add_kbc(const machine_t *model) { (void) model; }
 const device_t *machine_get_vid_device(int m) { (void) m; return NULL; }
 const device_t *machine_get_snd_device(int m) { (void) m; return NULL; }
 const device_t *machine_get_pcmcia_device(int m) { (void) m; return NULL; }
-int pcmcia_controller_is_internal(int c) { (void) c; return 0; }
 int bios_load(const char *fn1, const char *fn2, uint32_t addr, int sz, int flags, int off)
 {
     (void) fn2; (void) addr; (void) sz; (void) flags; (void) off;

@@ -54,6 +54,7 @@ extern int  fdd_can_read_medium(void *priv);
 extern int  fdd_doublestep_40(void *priv);
 extern int  fdd_is_pcjx_360(void *priv);
 extern int  fdd_type_is_525(int type);
+extern int  fdd_type_invert_densel(int type);
 extern int  fdd_is_525(void *priv);
 extern int  fdd_is_dd(void *priv);
 extern int  fdd_is_hd(void *priv);
@@ -377,6 +378,7 @@ typedef struct fdd_drive_t {
 } fdd_drive_t;
 
 extern fdd_drive_t drives[FDD_NUM];
+extern fdd_drive_t *fdd_no_drives_init(void);
 
 /* Merge the handlers a format provides into the drive's table;
    NULL members leave the existing entry alone. */

@@ -166,6 +166,8 @@ SettingsMachine::SettingsMachine(QWidget *parent)
             [this](int index) { preferredWaitStates = index; });
     connect(ui->checkBoxFPUSoftfloat, &QCheckBox::clicked, this,
             [this](bool checked) { preferSoftFloat = checked; });
+    connect(ui->checkBoxOverrideInterpreter, &QCheckBox::toggled, this,
+            &SettingsMachine::updateDebugRegisterControl);
 
     preferEcc = mem_ecc != 0;
     ui->spinBoxECCRate->setSuffix(tr(" per hour"));
@@ -255,9 +257,9 @@ void
 SettingsMachine::restore()
 {
     auto ini = config_get_ini();
-    for (auto device = originalMachineConfig.cbegin(); device != originalMachineConfig.cend(); ++device) {
-        const char *section = device.key()->name;
-        for (auto value = device.value().cbegin(); value != device.value().cend(); ++value) {
+    for (auto saved = originalMachineConfig.cbegin(); saved != originalMachineConfig.cend(); ++saved) {
+        const char *section = saved.key().constData();
+        for (auto value = saved.value().cbegin(); value != saved.value().cend(); ++value) {
             if (value.value().isNull())
                 ini_delete_var(ini, section, value.key().constData());
             else
@@ -467,19 +469,30 @@ SettingsMachine::updateCpuChoices(int machineId)
     int   removeRows = modelCpu->rowCount();
     QSignalBlocker cpuSignals(ui->comboBoxCPU);
 
-    int i                    = 0;
-    int eligibleRows         = 0;
-    int selectedCpuFamilyRow = 0;
+    int  i                    = 0;
+    int  eligibleRows         = 0;
+    int  selectedCpuFamilyRow = 0;
+    int  baseCpuFamilyRow     = -1;
+    bool preferredFound       = false;
     Models::Batch cpuRows(modelCpu);
     while (cpu_families[i].package != 0) {
         if (cpu_family_is_eligible(&cpu_families[i], machineId)) {
             cpuRows.add(QString("%1 %2").arg(cpu_families[i].manufacturer, cpu_families[i].name), i);
-            if (&cpu_families[i] == preferredFamily)
+            if ((baseCpuFamilyRow < 0) && cpu_family_is_base(&cpu_families[i], machineId))
+                baseCpuFamilyRow = eligibleRows;
+            if (&cpu_families[i] == preferredFamily) {
                 selectedCpuFamilyRow = eligibleRows;
+                preferredFound       = true;
+            }
             ++eligibleRows;
         }
         ++i;
     }
+    /* Prefer the machine's base CPU series when the previous selection does
+       not carry over; extra families (such as V30 on a 286 machine) stay
+       available in the list without becoming the default. */
+    if (!preferredFound && (baseCpuFamilyRow >= 0))
+        selectedCpuFamilyRow = baseCpuFamilyRow;
     cpuRows.commit();
     modelCpu->removeRows(0, removeRows);
     ui->comboBoxCPU->setEnabled(eligibleRows > 1);
@@ -512,8 +525,11 @@ SettingsMachine::updateCpuSpeeds(int preferredSpeed)
     Models::Batch rows(model);
     for (int i = 0; cpuFamily->cpus[i].cpu_type != 0; ++i) {
         if (cpu_is_eligible(cpuFamily, i, machineId)) {
-            auto    cpuName  = QString::fromUtf8(cpuFamily->cpus[i].name);
-            uint8_t cpuFlags = cpuFamily->cpus[i].cpu_flags;
+            const CPU *entry = &cpuFamily->cpus[i];
+            auto cpuName = cpu_follows_board(machineId)
+                               ? QString::number(cpu_board_speed(machineId, entry) / 1000000)
+                               : QString::fromUtf8(entry->name);
+            uint8_t cpuFlags = entry->cpu_flags;
 
             if (cpuFlags & CPU_UNDERCLOCK)
                 cpuName = cpuName.append(" (%1)").arg(tr("Underclocked"));
@@ -582,6 +598,13 @@ SettingsMachine::on_comboBoxSpeed_currentIndexChanged(int index)
         else
             ui->checkBoxOverrideInterpreter->setEnabled(true);
 
+        updateDebugRegisterControl();
+
+        if (cpuType >= CPU_286)
+            ui->checkBoxLegacy808x->setEnabled(false);
+        else
+            ui->checkBoxLegacy808x->setEnabled(true);
+
         // win_settings_machine_recalc_fpu
         // A board without an FPU socket only offers the CPU's own FPU.
         bool  noFpuSocket = machine_has_flags(machineId, MACHINE_NO_FPU_SOCKET);
@@ -643,27 +666,37 @@ SettingsMachine::on_pushButtonConfigure_clicked()
         return;
 
     // DeviceConfig edits the live INI so CPU eligibility can see the pending settings.
-    const bool remember = !originalMachineConfig.contains(device);
-    QHash<QByteArray, QByteArray> original;
-    if (remember) {
-        for (auto *option = device->config; option->type != CONFIG_END; ++option) {
-            if (option->name && option->name[0])
-                original.insert(option->name, config_get_string(device->name, option->name, nullptr));
-        }
+    auto original = originalMachineConfig.value(device->name);
+    for (auto *option = device->config; option->type != CONFIG_END; ++option) {
+        if (option->name && option->name[0] && !original.contains(option->name))
+            original.insert(option->name, config_get_string(device->name, option->name, nullptr));
     }
-    const bool skipTimerChecks = config_get_int(device->name, "skip_timer_checks", 0) != 0;
     if (!DeviceConfig::ConfigureDevice(device))
         return;
 
-    if (remember)
-        originalMachineConfig.insert(device, original);
-    if (skipTimerChecks != (config_get_int(device->name, "skip_timer_checks", 0) != 0))
-        updateCpuChoices(machineId);
+    originalMachineConfig.insert(device->name, original);
+    if (cpu_follows_board(machineId))
+        updateCpuSpeeds(0);
 
-    /* The UniCORE PB810 BIOS removes onboard video: refresh Display choices
-       when the BIOS is changed via the Machine Configure dialog. */
-    if (!strcmp(machine_get_internal_name_ex(machineId), "pb810"))
+    /* The PB810 BIOS choice affects video and the IBM 5140's optional
+       serial/parallel adapter determines whether COM1 is present. */
+    if (!strcmp(machine_get_internal_name_ex(machineId), "pb810") || (machines[machineId].init == machine_ibm5140_init))
         emit currentMachineChanged(machineId);
+}
+
+void
+SettingsMachine::updateDebugRegisterControl()
+{
+    const auto &family = cpu_families[ui->comboBoxCPU->currentData().toInt()];
+    const auto  type   = family.cpus[ui->comboBoxSpeed->currentData().toInt()].cpu_type;
+
+    /* The 386 interpreter always checks debug registers. Only the 486
+       interpreter and the recompiler make these checks optional. */
+    bool use486 = !ui->checkBoxOverrideInterpreter->isEnabledTo(this) || ui->checkBoxOverrideInterpreter->isChecked();
+#if defined(USE_DYNAREC) && !defined(USE_GDBSTUB)
+    use486 = use486 || ui->checkBoxDynamicRecompiler->isChecked();
+#endif
+    ui->checkBoxDebugRegs486->setEnabled(type >= CPU_386SX && use486);
 }
 
 void
@@ -671,6 +704,7 @@ SettingsMachine::on_checkBoxDynamicRecompiler_stateChanged(int state)
 {
 #ifdef USE_DYNAREC
     ui->checkBoxAccurateFPUEnvironment->setEnabled(state);
+    updateDebugRegisterControl();
 #endif
 }
 

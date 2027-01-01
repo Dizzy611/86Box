@@ -18,7 +18,6 @@ class SettingsOtherPeripherals;
 class QProcess;
 class VFIODeviceModel;
 #endif
-class SettingsPcmcia;
 
 class SettingsOtherPeripherals : public QWidget {
     Q_OBJECT
@@ -28,7 +27,6 @@ public:
     ~SettingsOtherPeripherals();
 
     int  changed();
-    int  pcmciaCard(int s) const; /* the PC Card chosen for socket s now */
 
     void restore();
     void save(int soft);
@@ -64,19 +62,22 @@ private slots:
     void on_checkBoxKeyCard_stateChanged(int arg1);
     void on_pushButtonConfigureKeyCard_clicked();
 
+    void on_checkBoxCourier_stateChanged(int arg1);
+    void on_pushButtonConfigureCourier_clicked();
+
     void on_checkBoxSoftPower_stateChanged(int arg1);
     void on_pushButtonConfigureSoftPower_clicked();
 
 private:
     Ui::SettingsOtherPeripherals *ui;
     int                           machineId { -1 };
-    SettingsPcmcia               *pcmcia; /* the PCMCIA tab */
 
     int                           memexp_cfg_changed[4]      = { 0, 0, 0, 0 };
     int                           isarom_cfg_changed[4]      = { 0, 0, 0, 0 };
     int                           isartc_cfg_changed         = 0;
     int                           unittester_cfg_changed     = 0;
     int                           novell_keycard_cfg_changed = 0;
+    int                           courier_isa_cfg_changed    = 0;
     int                           softpower_cfg_changed      = 0;
     bool                          softpower_card_enabled     = false;
 

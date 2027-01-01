@@ -773,10 +773,10 @@ cs423x_put_buffer(int16_t *host, int16_t *line, int len, void *priv)
         sel_r_liner = (((cs423x->ad1848.regs[3] & 0x40) == 0x40) ? 0 : 1);
     } else {
         /* The line in jack is on AUX1 (select 01), LINE (00) carries the FM. */
-        sel_l_mic   = (((cs423x->ad1848.regs[0] & 0xc0) == 0x80) ? 1 : 0);
+        sel_l_mic   = (((cs423x->ad1848.regs[0] & 0xc0) == 0x80) ? ad1848_mic_boost(&cs423x->ad1848, 0) : 0);
         sel_l_linel = (((cs423x->ad1848.regs[0] & 0xc0) == 0x40) ? 1 : 0);
 
-        sel_r_mic   = (((cs423x->ad1848.regs[1] & 0xc0) == 0x80) ? 1 : 0);
+        sel_r_mic   = (((cs423x->ad1848.regs[1] & 0xc0) == 0x80) ? ad1848_mic_boost(&cs423x->ad1848, 1) : 0);
         sel_r_liner = (((cs423x->ad1848.regs[1] & 0xc0) == 0x40) ? 1 : 0);
     }
 
@@ -853,7 +853,7 @@ cs423x_get_buffer(int32_t *buffer, uint16_t len, void *priv)
 
     /* Don't output anything if the analog section or DAC is powered down. */
     if (!(dev->regs[2] & 0xb4) && !(dev->indirect_regs[9] & 0x04)) {
-        for (uint16_t c = 0; c < len * 2; c += 2) {
+        for (int c = 0; c < len * 2; c += 2) {
             buffer[c] += (int32_t) (low_fir_ad1848(0, (double) dev->ad1848.buffer[c])) / 2;
             buffer[c + 1] += (int32_t) (low_fir_ad1848(1, (double) dev->ad1848.buffer[c + 1])) / 2;
         }
@@ -942,6 +942,29 @@ cs423x_sb_fm_shadow(cs423x_t *dev)
     }
 }
 
+/* The SBPro mixer's reset values on the Crystal chips (CS4232, CS4236B and
+   CS4235 data sheets, Sound Blaster mixer registers), in place of the ones
+   86Box's SBPro mixer resets to. */
+static void
+cs423x_sb_mixer_defaults(cs423x_t *dev)
+{
+    static const uint8_t defaults[][2] = {
+        { 0x04, 0x99 }, /* voice */
+        { 0x0a, 0x01 }, /* microphone */
+        { 0x22, 0x99 }, /* master */
+        { 0x26, 0x99 }, /* FM */
+        { 0x28, 0x01 }, /* CD */
+        { 0x2e, 0x01 }  /* line in */
+    };
+    const uint8_t index = dev->sb->mixer_sbpro.index;
+
+    for (uint8_t i = 0; i < (sizeof(defaults) / sizeof(defaults[0])); i++) {
+        sb_ct1345_mixer_write(4, defaults[i][0], dev->sb);
+        sb_ct1345_mixer_write(5, defaults[i][1], dev->sb);
+    }
+    sb_ct1345_mixer_write(4, index, dev->sb);
+}
+
 static uint8_t
 cs423x_sb_mixer_read(uint16_t addr, void *priv)
 {
@@ -960,6 +983,8 @@ cs423x_sb_mixer_write(uint16_t addr, uint8_t val, void *priv)
     /* Data writes to the reset, master and FM volume registers reach the codec. */
     if (addr & 1) {
         const uint8_t index = dev->sb->mixer_sbpro.index;
+        if (index == 0x00)
+            cs423x_sb_mixer_defaults(dev);
         if ((index == 0x00) || (index == 0x22) || (index == 0x26))
             cs423x_sb_fm_shadow(dev);
     }
@@ -975,8 +1000,11 @@ cs423x_pnp_enable(cs423x_t *dev, uint8_t update_rom, uint8_t update_hwconfig)
         if (update_rom)
             isapnp_update_card_rom(dev->pnp_card, &dev->ram_data[dev->pnp_offset], dev->pnp_size);
 
-        /* Disable PnP key if the PKD bit is set, or if it was disabled by command 0x55. */
-        isapnp_enable_card(dev->pnp_card, ((dev->ram_data[0x4002] & 0x20) || !dev->pnp_enable) ? ISAPNP_CARD_NO_KEY : ISAPNP_CARD_ENABLE);
+        /* Disable PnP key if the PKD bit is set, or if it was disabled by command 0x55.
+           The 380D's chip does not answer isolation after its BIOS, which sets it up
+           with the Crystal key and leaves PKD clear [M]; why is not known. */
+        const int no_key = dev->tp380d || (dev->ram_data[0x4002] & 0x20) || !dev->pnp_enable;
+        isapnp_enable_card(dev->pnp_card, no_key ? ISAPNP_CARD_NO_KEY : ISAPNP_CARD_ENABLE);
     }
 
     /* Update some register bits based on the config data in RAM if requested. */
@@ -1292,6 +1320,11 @@ cs423x_reset(void *priv)
     /* Reset WSS codec. */
     cs423x_codec_reset(dev);
 
+    /* Reset the SBPro mixer to the Crystal chips' values. The codec keeps its
+       own reset values: the mixer reaches it only on writes. */
+    if (dev->sb)
+        cs423x_sb_mixer_defaults(dev);
+
     /* The 380D's chip, read from a cold boot with D2 before any driver ran [M]: the
        DAC outputs are unmuted at 0 dB, the line/aux gains are not the 80h reset values,
        I9 has single-DMA set, and the SB Pro mixer is at 99h (voice, master, FM) and 11h
@@ -1523,7 +1556,7 @@ cs423x_init(const device_t *info)
     dev->pnp_card = isapnp_add_card(NULL, 0, cs423x_pnp_config_changed, NULL, NULL, NULL, dev);
 
     /* Initialize SBPro codec. The WSS codec is initialized later by cs423x_reset */
-    dev->sb = device_add_inst(&sb_pro_compat_device, 1);
+    dev->sb = device_add_inst(&sb_pro_compat_device, -1); /* The next free instance: a second card with an SB Pro core got NULL. */
     /* MPU-401 transmit FIFO: 64 bytes on the CS4232, 16 on the later parts. */
     dev->sb->mpu->tx_limit = (dev->type == CRYSTAL_CS4232) ? 64 : 16;
     dev->sb->crystal_dac   = 1;  /* SBPro audio plays through the codec's DAC */

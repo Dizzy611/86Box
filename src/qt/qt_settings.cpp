@@ -71,6 +71,7 @@ extern "C" {
 #include "qt_settingsfloppycdrom.hpp"
 #include "qt_settingsotherremovable.hpp"
 #include "qt_settingsotherperipherals.hpp"
+#include "qt_settingspcmcia.hpp"
 
 #include "qt_preferences.hpp"
 
@@ -101,6 +102,7 @@ static const QVector<PagedDialog::Page> settingsPages = {
     { "Hard disks",              "hard_disk"               },
     { "Floppy & CD-ROM drives",  "floppy_and_cdrom_drives" },
     { "Other removable devices", "other_removable_devices" },
+    { "PCMCIA",                  "pcmcia"                  },
     { "Other peripherals",       "other_peripherals"       },
 };
 
@@ -110,13 +112,9 @@ Settings::Settings(QWidget *parent)
     : PagedDialog(tr("Settings"), QSize(720, 472), settingsPages, parent)
 {
     Settings::settings = this;
-    setFitCurrentPage(true);
 
     Harddrives::busTrackClass = new SettingsBusTracking;
 
-    /* Only the Machine page is built now. The others are built when first
-       shown, or all at once on OK, so opening the dialog does not build
-       every device list of every page. */
     machine            = new SettingsMachine(this);
     display            = nullptr;
     input              = nullptr;
@@ -127,12 +125,16 @@ Settings::Settings(QWidget *parent)
     harddisks          = nullptr;
     floppyCdrom        = nullptr;
     otherRemovable     = nullptr;
+    pcmcia             = nullptr;
     otherPeripherals   = nullptr;
 
     pageStack()->addWidget(machine);
     for (int i = PAGE_DISPLAY; i < PAGE_COUNT; i++)
         pageStack()->addWidget(new QWidget(this));
 
+    /* All pages are built before the dialog is shown, so that it opens at a
+       size that fits every one of them and does not change it between pages. */
+    ensureAllPages();
     showFirstPage();
 }
 
@@ -140,6 +142,20 @@ void
 Settings::aboutToShowPage(int index)
 {
     ensurePage(index);
+    /* A machine setting can add or take away the PC Card dock. */
+    if (pcmcia != nullptr)
+        pcmcia->refresh();
+}
+
+void
+Settings::refreshUsbPages(int id)
+{
+    if (input != nullptr)
+        input->onCurrentMachineChanged(id);
+    if (sound != nullptr)
+        sound->onCurrentMachineChanged(id);
+    if (storageControllers != nullptr)
+        storageControllers->onCurrentMachineChanged(id);
 }
 
 /* A page takes the place of its placeholder in the stack. */
@@ -213,14 +229,7 @@ Settings::ensurePage(int index)
                         &SettingsPorts::onCurrentMachineChanged);
                 /* A USB card gives the machine a USB bus, so a change of card
                    refreshes the pages that list USB devices. */
-                connect(ports, &SettingsPorts::usbBusChanged, this, [this](int id) {
-                    if (input != nullptr)
-                        input->onCurrentMachineChanged(id);
-                    if (sound != nullptr)
-                        sound->onCurrentMachineChanged(id);
-                    if (storageControllers != nullptr)
-                        storageControllers->onCurrentMachineChanged(id);
-                });
+                connect(ports, &SettingsPorts::usbBusChanged, this, &Settings::refreshUsbPages);
                 connect(ports, &SettingsPorts::drivePageRequested, this, [this](SettingsPorts::DrivePage page) {
                     switch (page) {
                         case SettingsPorts::DrivePage::HardDisks:
@@ -349,15 +358,29 @@ Settings::ensurePage(int index)
             }
             break;
 
+        case PAGE_PCMCIA:
+            if (pcmcia == nullptr) {
+                pcmcia = new SettingsPcmcia(this);
+                placePage(PAGE_PCMCIA, pcmcia);
+                connect(machine, &SettingsMachine::currentMachineChanged, pcmcia,
+                        &SettingsPcmcia::onCurrentMachineChanged);
+                /* A CardBus USB card gives the machine a USB bus too, and the
+                   Ports page lists USB devices as well. */
+                connect(pcmcia, &SettingsPcmcia::usbBusChanged, this, [this](int id) {
+                    refreshUsbPages(id);
+                    if (ports != nullptr)
+                        ports->refreshUsbLists();
+                });
+                if (machineId != ::machine)
+                    pcmcia->onCurrentMachineChanged(machineId);
+            }
+            break;
+
         default:
             break;
     }
 }
 
-/* OK builds every page not built yet before anything is checked or saved,
-   as when all were built on opening: each page sees the selected machine
-   and drops from its selection what that machine cannot take, and whatever
-   else it corrects in the saved configuration. */
 void
 Settings::ensureAllPages()
 {
@@ -428,15 +451,15 @@ Settings::currentLptEnabled(int port) const
 int
 Settings::currentPcmciaCard(int s) const
 {
-    if (otherPeripherals != nullptr)
-        return otherPeripherals->pcmciaCard(s);
-    return pcmcia_enabled ? pcmcia_card_type[s] : 0;
+    if (pcmcia != nullptr)
+        return pcmcia->socketCard(s);
+    return (pcmcia_controller_type != PCMCIA_CONTROLLER_NONE) ? pcmcia_card_type[s] : 0;
 }
 
 void
 Settings::save(int soft)
 {
-    ensureAllPages();
+    sound->listMidiDevices();
 
     machine->save(soft);
     display->save(soft);
@@ -448,6 +471,7 @@ Settings::save(int soft)
     harddisks->save(soft);
     floppyCdrom->save(soft);
     otherRemovable->save(soft);
+    pcmcia->save(soft);
     otherPeripherals->save(soft);
 }
 
@@ -456,7 +480,7 @@ Settings::accept()
 {
     int changed = 0;
 
-    ensureAllPages();
+    sound->listMidiDevices();
     /* A controller that cannot have the IDE channels it needs (two cards
        that can only use the legacy ports, say) will not work: ask. */
     ide_owner_t    owners[IDE_BUS_MAX];
@@ -489,6 +513,7 @@ Settings::accept()
     changed |= harddisks->changed();
     changed |= floppyCdrom->changed();
     changed |= otherRemovable->changed();
+    changed |= pcmcia->changed();
     changed |= otherPeripherals->changed();
 
     if ((changed & SETTINGS_REQUIRE_HARD_RESET) && confirm_save && !settings_only) {

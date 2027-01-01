@@ -45,6 +45,8 @@ extern "C" {
 #include <86box/unittester.h>
 #include <86box/softpower.h>
 #include <86box/novell_cardkey.h>
+#include <86box/char.h>
+#include <86box/char_courier.h>
 #ifdef USE_VFIO
 #    include <86box/ini.h>
 #    include <86box/config.h>
@@ -55,7 +57,6 @@ extern "C" {
 #include "qt_settings_completer.hpp"
 
 #include "qt_settingsotherperipherals.hpp"
-#include "qt_settingspcmcia.hpp"
 #include "ui_qt_settingsotherperipherals.h"
 
 #include "qt_deviceconfig.hpp"
@@ -203,9 +204,10 @@ SettingsOtherPeripherals::SettingsOtherPeripherals(QWidget *parent)
 {
     ui->setupUi(this);
 
-    /* The PC Card controller and its sockets, a tab of its own. */
-    pcmcia = new SettingsPcmcia(this);
-    ui->tabWidgetSound->addTab(pcmcia, QIcon(":/settings/qt/icons/pcmcia.ico"), tr("PCMCIA"));
+    /* Give checkbox-only rows the same height as rows with a Configure button. */
+    const int rowHeight = ui->horizontalLayoutUT->sizeHint().height();
+    for (int row = 1; row < ui->gridLayout->rowCount(); ++row)
+        ui->gridLayout->setRowMinimumHeight(row, rowHeight);
 
     /* Memory expansion cards: one shared set of four slots, fed from the
        ISA board list (isamem) on ISA machines and from the MCA board list
@@ -227,14 +229,18 @@ SettingsOtherPeripherals::SettingsOtherPeripherals(QWidget *parent)
 
     ui->checkBoxISABugger->setChecked(bugger_enabled > 0);
     ui->checkBoxPOSTCard->setChecked(postcard_enabled > 0);
+    ui->checkBoxVirtioRng->setChecked(virtio_rng_enabled > 0);
+    ui->checkBoxVirtioBalloon->setChecked(virtio_balloon_enabled > 0);
     ui->checkBoxUnitTester->setChecked(unittester_enabled > 0);
     ui->pushButtonConfigureUT->setEnabled(ui->checkBoxUnitTester->isChecked());
     ui->checkBoxKeyCard->setChecked(novell_keycard_enabled > 0);
+    ui->checkBoxCourier->setChecked(courier_isa_enabled > 0);
 
     unittester_cfg_changed     = 0;
     softpower_cfg_changed      = 0;
     softpower_card_enabled     = softpower_enabled > 0;
     novell_keycard_cfg_changed = 0;
+    courier_isa_cfg_changed    = 0;
 
 #ifdef USE_VFIO
     vfioModel = new VFIODeviceModel(this);
@@ -342,22 +348,33 @@ SettingsOtherPeripherals::onCurrentMachineChanged(int machineId)
     }
 
     this->machineId = machineId;
-    pcmcia->onCurrentMachineChanged(machineId);
 
     bool machineHasIsa          = (machine_has_bus(machineId, MACHINE_BUS_ISA) > 0);
     bool machineHasIsaOrSidecar = hasIsaOrSidecarBus(machineId);
+    bool machineHasPci          = (machine_has_bus(machineId, MACHINE_BUS_PCI) > 0);
     const bool nativeSoftPower = machines[machineId].init == machine_ibm5140_init;
 
     ui->comboBoxRTC->setEnabled(machineHasIsaOrSidecar);
     ui->checkBoxISABugger->setEnabled(machineHasIsa);
+    ui->checkBoxVirtioRng->setEnabled(machineHasPci);
+    ui->checkBoxVirtioBalloon->setEnabled(machineHasPci);
     ui->checkBoxKeyCard->setEnabled(machineHasIsa);
     ui->pushButtonConfigureKeyCard->setEnabled(machineHasIsa && ui->checkBoxKeyCard->isChecked());
+    const bool courier = machineHasIsa && device_available(&courier_isa_device);
+    ui->checkBoxCourier->setEnabled(courier);
+    ui->pushButtonConfigureCourier->setEnabled(courier && ui->checkBoxCourier->isChecked());
     ui->checkBoxSoftPower->setEnabled(machineHasIsa && !nativeSoftPower);
     ui->pushButtonConfigureSoftPower->setEnabled(machineHasIsa && !nativeSoftPower && softpower_card_enabled);
 
     if (!machineHasIsa) {
         ui->checkBoxISABugger->setChecked(false);
         ui->checkBoxKeyCard->setChecked(false);
+    }
+    if (!courier)
+        ui->checkBoxCourier->setChecked(false);
+    if (!machineHasPci) {
+        ui->checkBoxVirtioRng->setChecked(false);
+        ui->checkBoxVirtioBalloon->setChecked(false);
     }
     /* Native power hardware must not overwrite the optional card preference. */
     ui->checkBoxSoftPower->setChecked(nativeSoftPower || (machineHasIsa && softpower_card_enabled));
@@ -457,7 +474,9 @@ SettingsOtherPeripherals::onCurrentMachineChanged(int machineId)
         if (device_is_valid(card.dev, machineId)) {
             for (uint8_t i = 0; i < ISAROM_MAX; ++i) {
                 int row = isarom_rows[i].add(card.name, card.id);
-                scIsaRomCard[i]->addDevice(card.dev, card.name);
+                /* Without the device: its lists of ROMs are what a chip on the card can
+                   have on it, and no other names for the card. */
+                scIsaRomCard[i]->addDevice(nullptr, card.name);
 
                 if (card.id == preferredRomCards[i])
                     isarom_selectedRows[i] = row - isarom_removeRows_[i];
@@ -485,12 +504,16 @@ SettingsOtherPeripherals::changed()
     has_changed |= isartc_cfg_changed;
     has_changed |= (bugger_enabled         != (ui->checkBoxISABugger->isChecked() ? 1 : 0));
     has_changed |= (postcard_enabled       != (ui->checkBoxPOSTCard->isChecked() ? 1 : 0));
+    has_changed |= (virtio_rng_enabled     != (ui->checkBoxVirtioRng->isChecked() ? 1 : 0));
+    has_changed |= (virtio_balloon_enabled != (ui->checkBoxVirtioBalloon->isChecked() ? 1 : 0));
     has_changed |= (unittester_enabled     != (ui->checkBoxUnitTester->isChecked() ? 1 : 0));
     has_changed |= unittester_cfg_changed;
     has_changed |= (softpower_enabled      != (softpower_card_enabled ? 1 : 0));
     has_changed |= softpower_cfg_changed;
     has_changed |= (novell_keycard_enabled != (ui->checkBoxKeyCard->isChecked() ? 1 : 0));
     has_changed |= novell_keycard_cfg_changed;
+    has_changed |= (courier_isa_enabled    != (ui->checkBoxCourier->isChecked() ? 1 : 0));
+    has_changed |= courier_isa_cfg_changed;
 
     /* Memory expansion boards (shared slots; active family by machine). */
     {
@@ -517,13 +540,7 @@ SettingsOtherPeripherals::changed()
     has_changed |= vfioChanged();
 #endif
 
-    return (has_changed ? (SETTINGS_CHANGED | SETTINGS_REQUIRE_HARD_RESET) : 0) | pcmcia->changed();
-}
-
-int
-SettingsOtherPeripherals::pcmciaCard(int s) const
-{
-    return pcmcia->socketCard(s);
+    return has_changed ? (SETTINGS_CHANGED | SETTINGS_REQUIRE_HARD_RESET) : 0;
 }
 
 void
@@ -534,7 +551,6 @@ SettingsOtherPeripherals::restore()
 void
 SettingsOtherPeripherals::save(int soft)
 {
-    pcmcia->save(soft);
     if (soft)
         return;
 
@@ -542,9 +558,12 @@ SettingsOtherPeripherals::save(int soft)
     isartc_type            = ui->comboBoxRTC->currentData().toInt();
     bugger_enabled         = ui->checkBoxISABugger->isChecked() ? 1 : 0;
     postcard_enabled       = ui->checkBoxPOSTCard->isChecked() ? 1 : 0;
+    virtio_rng_enabled     = ui->checkBoxVirtioRng->isChecked() ? 1 : 0;
+    virtio_balloon_enabled = ui->checkBoxVirtioBalloon->isChecked() ? 1 : 0;
     unittester_enabled     = ui->checkBoxUnitTester->isChecked() ? 1 : 0;
     softpower_enabled      = softpower_card_enabled ? 1 : 0;
     novell_keycard_enabled = ui->checkBoxKeyCard->isChecked() ? 1 : 0;
+    courier_isa_enabled    = ui->checkBoxCourier->isChecked() ? 1 : 0;
 
     /* Memory expansion boards (shared slots; write the active family and
        clear the inactive one, matching the single-UI layout). */
@@ -780,6 +799,18 @@ void
 SettingsOtherPeripherals::on_pushButtonConfigureKeyCard_clicked()
 {
     novell_keycard_cfg_changed |= DeviceConfig::ConfigureDevice(&novell_keycard_device);
+}
+
+void
+SettingsOtherPeripherals::on_checkBoxCourier_stateChanged(int arg1)
+{
+    ui->pushButtonConfigureCourier->setEnabled(arg1 != 0);
+}
+
+void
+SettingsOtherPeripherals::on_pushButtonConfigureCourier_clicked()
+{
+    courier_isa_cfg_changed |= DeviceConfig::ConfigureDevice(&courier_isa_device);
 }
 
 #ifdef USE_VFIO

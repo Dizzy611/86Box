@@ -86,10 +86,12 @@
 #define SM_RS_TAPS            (2 * SM_RS_HALF + 1)
 #define SM_RS_MAX_PHASES      64
 #define SM_RX_RING_SIZE       2048
+#define SM_RX_HIST_SIZE       640   /* 80 ms at 8000 Hz */
 #define SM_V90_TX_WATERMARK   4096  /* keep ~0.6s in v90modem ring to prevent bufferbloat */
 #define SM_RX_BACKPRESSURE    8192  /* pause SLiRP delivery when downstream FIFO >= 8 KB */
 #define SM_DIAL_TIMEOUT_MS    1500
 #define SM_TCP_TX_BUF_SIZE    65536
+#define SM_EARLY_RX_BUF_SIZE  4096
 #define SM_GPIO_LINE1_OH      0x0001
 #define SM_GPIO_LINE1_RI      0x0002
 #define SM_GPIO_LINE1_LCS     0x0008
@@ -164,6 +166,8 @@ typedef struct sm_telnet_t {
     bool    timingMark[2];
     bool    inIAC;
     bool    recCommand;
+    bool    inSub;
+    bool    subIAC;
     uint8_t command;
 } sm_telnet_t;
 
@@ -217,6 +221,10 @@ struct modem_softmodem_t {
     uint32_t          codec_rate;
     modem_line_tone_t line_tone;
     v90m_dtmf_t      *dtmf;
+    v90m_callbacks_t  v90m_cbs;
+    bool              v90m_active; /* the engine is in a call of ours */
+    uint32_t          courier;     /* the port speed, if the guest's modem is a Courier */
+    bool              hold;        /* no data goes to the engine */
     char              dial_buf[MODEM_NUMBER_BUFFER_SIZE];
     int               dial_len;
     uint32_t          inter_digit_ms;
@@ -233,6 +241,8 @@ struct modem_softmodem_t {
     int16_t        rx_codec_ring[SM_RX_RING_SIZE];
     uint32_t       rx_ring_rd;
     uint32_t       rx_ring_wr;
+    int16_t        rx_8k_hist[SM_RX_HIST_SIZE]; /* the last received line samples */
+    int            rx_8k_hist_pos;
 
     /* Data layer (shared with serial modem infrastructure) */
     uint8_t            mac[6];
@@ -240,6 +250,10 @@ struct modem_softmodem_t {
     pc_timer_t         tick_timer; /* 1 ms data/network tick */
     bool               is_local_ip;
     bool               data_active;
+    bool               closing; /* the far end is gone, but the guest still gets what it had sent */
+    uint32_t           closing_ms;
+    int                closing_left;
+    uint32_t           line_rate; /* of what goes to the guest */
     bool               tcp_connecting;
     bool               tcp_connected;
     uint32_t           tx_stall_ms;
@@ -249,6 +263,8 @@ struct modem_softmodem_t {
     sm_telnet_t        telnet;
     uint8_t            tcp_tx_buf[SM_TCP_TX_BUF_SIZE];
     int                tcp_tx_count;
+    uint8_t            early_rx_buf[SM_EARLY_RX_BUF_SIZE]; /* sent by an incoming caller before we answered */
+    int                early_rx_count;
     Fifo8              rx_data; /* downstream bytes -> v90modem -> guest */
     uint8_t            slip_tx_buf[0x10000];
     int                slip_tx_count;
@@ -527,9 +543,8 @@ sm_init_resamplers(modem_softmodem_t *sm)
     if (rate != SM_LINE_RATE) {
         double up_cut;
 
-        down_cut = (double) rate * 0.45;
-        if (down_cut > 3700.0)
-            down_cut = 3700.0;
+        /* Keep the whole band: V.34 goes up to 3674 Hz at 3429 baud. */
+        down_cut = (rate > SM_LINE_RATE) ? ((double) SM_LINE_RATE * 0.5) : ((double) rate * 0.5);
         sm_rs_init(&sm->rs_down, rate, SM_LINE_RATE, down_cut);
         /* Exact Nyquist-I (wc = 1.0) interpolation when upsampling 8 kHz V.90
            PCM to codec_rate (> 8 kHz) so h(k) = delta[k] (zero inter-symbol
@@ -538,6 +553,69 @@ sm_init_resamplers(modem_softmodem_t *sm)
         sm_rs_init(&sm->rs_up, SM_LINE_RATE, rate, up_cut);
     }
     sm_rx_ring_reset(sm);
+}
+
+/* Drivers change the codec's sample rate in the middle of a call, right after sending the last
+   message before a new modulation. Whatever is on its way in either direction must survive that. */
+static void
+sm_change_rate(modem_softmodem_t *sm, uint32_t rate)
+{
+    uint32_t old_rate = sm->codec_rate;
+    int      pending  = (int) (sm->rx_ring_wr - sm->rx_ring_rd);
+    int      tx_count = sm->tx_8k_count;
+    int      flushed  = 0;
+    int      total;
+    int      keep;
+    int64_t  target;
+
+    /* Let the samples still inside the transmit filter out to the line. */
+    if (old_rate != SM_LINE_RATE) {
+        for (int i = 0; i < SM_RS_HALF; i++) {
+            int16_t out[4];
+            int     n = sm_rs_push(&sm->rs_down, 0.0f, out, 4);
+
+            for (int j = 0; j < n && tx_count < (SM_BLOCK_8K * 2); j++) {
+                sm->tx_8k_buf[tx_count++] = out[j];
+                flushed++;
+            }
+        }
+    }
+
+    sm->codec_rate = rate;
+    sm_init_resamplers(sm);
+
+    /* Those samples came early, so the new filter starts as many samples later. */
+    sm->tx_8k_count = tx_count;
+    if (rate != SM_LINE_RATE)
+        sm->rs_down.out_count = flushed;
+
+    /* Convert what the codec has not received yet again, now to the new rate. There must be
+       no less of it than before, or the codec would run out ahead of the next block. */
+    target = ((int64_t) pending * SM_LINE_RATE) / old_rate;
+    if (rate == SM_LINE_RATE)
+        target += SM_RS_HALF; /* what was still inside the receive filter */
+    keep = (int) ((target * rate) / SM_LINE_RATE);
+    if (keep > SM_RX_RING_SIZE)
+        keep = SM_RX_RING_SIZE;
+
+    sm->rx_ring_rd = sm->rx_ring_wr = 0;
+    total          = 0;
+    for (int i = 0; i < SM_RX_HIST_SIZE; i++) {
+        int16_t sample = sm->rx_8k_hist[(sm->rx_8k_hist_pos + i) % SM_RX_HIST_SIZE];
+
+        if (rate == SM_LINE_RATE) {
+            sm_rx_ring_push(sm, &sample, 1);
+            total++;
+        } else {
+            int16_t out[4];
+            int     n = sm_rs_push(&sm->rs_up, (float) sample, out, 4);
+
+            sm_rx_ring_push(sm, out, n);
+            total += n;
+        }
+    }
+    if (keep < total)
+        sm->rx_ring_rd = sm->rx_ring_wr - keep;
 }
 
 /* ---- Data layer (PPP / SLIP / CSLIP / RAS / TCP + Telnet) ---- */
@@ -764,6 +842,12 @@ sm_process_telnet(modem_softmodem_t *sm, const uint8_t *data, int size)
     for (int i = 0; i < size; i++) {
         uint8_t c = data[i];
 
+        if (sm->telnet.inSub) { /* what the server says about an option, up to IAC SE */
+            if (sm->telnet.subIAC && (c == 240))
+                sm->telnet.inSub = false;
+            sm->telnet.subIAC = !sm->telnet.subIAC && (c == 255);
+            continue;
+        }
         if (sm->telnet.inIAC) {
             if (sm->telnet.recCommand) {
                 if ((c != 0) && (c != 1) && (c != 3)) {
@@ -835,7 +919,13 @@ sm_process_telnet(modem_softmodem_t *sm, const uint8_t *data, int size)
                     sm->telnet.inIAC = false;
                     continue;
                 }
-                if (c == 250 || c == 251 || c == 252 || c == 253 || c == 254) {
+                if (c == 250) {
+                    sm->telnet.inIAC  = false;
+                    sm->telnet.inSub  = true;
+                    sm->telnet.subIAC = false;
+                    continue;
+                }
+                if (c == 251 || c == 252 || c == 253 || c == 254) {
                     sm->telnet.command    = c;
                     sm->telnet.recCommand = true;
                     continue;
@@ -859,14 +949,24 @@ sm_process_telnet(modem_softmodem_t *sm, const uint8_t *data, int size)
 }
 
 static void
+sm_end_v90_call(modem_softmodem_t *sm)
+{
+    if (sm->v90m_active)
+        v90m_end_call();
+    sm->v90m_active = false;
+}
+
+static void
 sm_teardown_data(modem_softmodem_t *sm)
 {
     sm->data_active    = false;
+    sm->closing        = false;
     sm->tcp_connecting = false;
     sm->tcp_connected  = false;
     sm->tx_stall_ms    = 0;
     sm->tcp_tx_count   = 0;
     sm->slip_tx_count  = 0;
+    sm->early_rx_count = 0;
 
     if (sm->ppp_ctx) {
         ppp_close(sm->ppp_ctx);
@@ -888,6 +988,51 @@ sm_teardown_data(modem_softmodem_t *sm)
 
     fifo8_reset(&sm->rx_data);
     memset(&sm->telnet, 0, sizeof(sm->telnet));
+}
+
+#define SM_CLOSING_WINDOW_BITS 15360 /* what error control can have on its way: 15 frames of 128 bytes */
+#define SM_CLOSING_STALL_MS    10000
+
+/* The far end has ended the call. Nothing more goes to or comes from it. */
+static void
+sm_hangup_after_data(modem_softmodem_t *sm)
+{
+    if (sm->closing)
+        return;
+
+    if (sm->ppp_ctx) {
+        ppp_close(sm->ppp_ctx);
+        sm->ppp_ctx = NULL;
+    }
+    sm->ppp_active = false;
+    if (sm->clientsocket != (SOCKET) -1) {
+        plat_netsocket_close(sm->clientsocket);
+        sm->clientsocket = (SOCKET) -1;
+    }
+    sm->tcp_tx_count = 0;
+    sm->closing      = true;
+    sm->closing_ms   = 0;
+    sm->closing_left = -1;
+}
+
+static void
+sm_closing_tick(modem_softmodem_t *sm)
+{
+    int      left = (int) fifo8_num_used(&sm->rx_data) + v90m_put_used();
+    uint32_t wait = SM_CLOSING_STALL_MS; /* for a guest that takes no more */
+
+    if (left == 0)
+        wait = 1000 + SM_CLOSING_WINDOW_BITS * 1000 / (sm->line_rate ? sm->line_rate : 2400);
+    if (left != sm->closing_left) {
+        sm->closing_left = left;
+        sm->closing_ms   = 0;
+    } else if (++sm->closing_ms >= wait) {
+        sm_log(sm->log, "Softmodem: %d bytes were not delivered -> hangup\n", left);
+        sm_end_v90_call(sm);
+        sm_teardown_data(sm);
+        if (sm->off_hook)
+            sm->state = SM_STATE_HUNGUP;
+    }
 }
 
 static int sm_network_rx(void *priv, uint8_t *buf, int io_len);
@@ -1045,7 +1190,7 @@ sm_start_data_layer(modem_softmodem_t *sm)
 static void
 sm_handle_upstream_byte(modem_softmodem_t *sm, uint8_t data)
 {
-    if (!sm->data_active)
+    if (!sm->data_active || sm->closing)
         return;
 
     if (sm->is_local_ip) {
@@ -1060,9 +1205,7 @@ sm_handle_upstream_byte(modem_softmodem_t *sm, uint8_t data)
             if (slip_auth_rx_byte(sm->slip_auth_ctx, data)) {
                 if (sm->slip_auth_ctx->state != SLIP_AUTH_DONE_OK) {
                     sm_log(sm->log, "Softmodem: SLIP auth failed\n");
-                    v90m_end_call();
-                    sm_teardown_data(sm);
-                    sm->state = SM_STATE_HUNGUP;
+                    sm_hangup_after_data(sm);
                 }
             }
             return;
@@ -1071,9 +1214,7 @@ sm_handle_upstream_byte(modem_softmodem_t *sm, uint8_t data)
             ppp_rx_byte(sm->ppp_ctx, data);
             if (sm->ppp_ctx->state == PPP_STATE_DEAD) {
                 sm_log(sm->log, "Softmodem: PPP link closed\n");
-                v90m_end_call();
-                sm_teardown_data(sm);
-                sm->state = SM_STATE_HUNGUP;
+                sm_hangup_after_data(sm);
             }
             return;
         }
@@ -1087,8 +1228,12 @@ sm_handle_upstream_byte(modem_softmodem_t *sm, uint8_t data)
                 sm_slip_tx_packet(sm, sm->slip_tx_buf, (uint32_t) sm->slip_tx_count);
                 sm->slip_tx_count = 0;
             }
+        } else if (data == SLIP_END) { /* that was too long for a packet */
+            sm->slip_tx_count = 0;
         }
     } else {
+        if (sm->telnet_mode && (data == 0xff))
+            sm_tcp_enqueue_tx(sm, 0xff);
         sm_tcp_enqueue_tx(sm, data);
     }
 }
@@ -1101,7 +1246,7 @@ sm_network_rx(void *priv, uint8_t *buf, int io_len)
 
     if (!buf || io_len < 14)
         return 1;
-    if (!sm->data_active || !sm->is_local_ip)
+    if (!sm->data_active || !sm->is_local_ip || sm->closing)
         return 1;
     if (sm->slip_auth_ctx && sm->slip_auth_ctx->active)
         return 1;
@@ -1187,7 +1332,8 @@ sm_v90_on_connected(void *priv, int rate, int tx_rate, int rx_rate, const char *
 
     pclog("Softmodem: CONNECT %d (%s, down %d / up %d)\n",
           tx_rate ? tx_rate : rate, (carrier && carrier[0]) ? carrier : "unknown", tx_rate, rx_rate);
-    sm->state = SM_STATE_V90_DATA;
+    sm->state     = SM_STATE_V90_DATA;
+    sm->line_rate = (uint32_t) (tx_rate ? tx_rate : rate);
     sm_start_data_layer(sm);
 }
 
@@ -1242,19 +1388,55 @@ sm_standard_mode(int standard)
 }
 
 static void
-sm_start_v90_answer(modem_softmodem_t *sm)
+sm_start_v90_call(modem_softmodem_t *sm, bool originate)
 {
     const char *mode = sm_standard_mode(sm->standard);
+
+    if (sm->courier) {
+        /* It goes no faster than its port, and so does not use the PCM standards on a slow
+           one. Called with V.90 it still falls back to V.34, but with x2 only after a wait.
+           And v90modem cannot call it with x2. */
+        bool pcm = sm->courier >= 38400;
+
+        if (sm->standard > MODEM_SOUND_STD_V34 && (originate ? (!pcm || sm->standard < MODEM_SOUND_STD_V90)
+                                                             : (!pcm && sm->standard == MODEM_SOUND_STD_X2)))
+            mode = sm_standard_mode(MODEM_SOUND_STD_V34);
+    } else if (originate) {
+        /* A caller to a modem on an analog line has one as well, which leaves V.34 as
+           the fastest standard, as the PCM ones need a digital end. This matters, as
+           C-Media's PCTel driver never gets data through if it answers a V.90 call. */
+        switch (sm->standard) {
+            case MODEM_SOUND_STD_K56FLEX:
+            case MODEM_SOUND_STD_X2:
+            case MODEM_SOUND_STD_V90:
+            case MODEM_SOUND_STD_V92:
+                mode = sm_standard_mode(MODEM_SOUND_STD_V34);
+                break;
+
+            default:
+                break;
+        }
+    }
+
+    if (!v90m_claim(&sm->v90m_cbs)) {
+        pclog("Softmodem: Another modem is using v90modem -> BUSY\n");
+        sm_teardown_data(sm);
+        sm->state = SM_STATE_BUSY;
+        modem_line_tone_set_state(&sm->line_tone, MODEM_LINE_TONE_BUSY);
+        return;
+    }
+    sm->v90m_active = true;
 
     modem_line_tone_set_state(&sm->line_tone, MODEM_LINE_TONE_SILENCE);
     sm->state = SM_STATE_V90_TRAINING;
     sm->law   = modem_sound_region_law(sm->region);
-    pclog("Softmodem: Answering call with v90modem (%s, mode=%s, V.8bis %s)\n",
+    pclog("Softmodem: %s with v90modem (%s, mode=%s, V.8bis %s)\n",
+          originate ? "Calling" : "Answering call",
           sm->law == V90M_LAW_ALAW ? "A-law" : "u-law",
           mode,
           sm->v8bis ? "on" : "off");
     v90m_set_v8bis(sm->v8bis);
-    v90m_start_call(sm->law, mode);
+    v90m_start_call(sm->law, mode, originate);
 }
 
 static void
@@ -1359,8 +1541,7 @@ sm_update_speaker(modem_softmodem_t *sm)
 static void
 sm_hangup(modem_softmodem_t *sm)
 {
-    if (sm->state == SM_STATE_V90_TRAINING || sm->state == SM_STATE_V90_DATA)
-        v90m_end_call();
+    sm_end_v90_call(sm);
     sm_teardown_data(sm);
     modem_line_tone_set_state(&sm->line_tone, MODEM_LINE_TONE_SILENCE);
     sm->state           = SM_STATE_ON_HOOK;
@@ -1405,7 +1586,7 @@ sm_process_block_8k(modem_softmodem_t *sm, const int16_t *tx_8k, int16_t *rx_8k)
                 rx_8k[i] = modem_line_tone_sample(&sm->line_tone);
             sm->ring_elapsed_ms += 20;
             if (sm->ring_elapsed_ms >= sm->ring_answer_ms && (sm->is_local_ip || sm->tcp_connected))
-                sm_start_v90_answer(sm);
+                sm_start_v90_call(sm, false);
             break;
 
         case SM_STATE_BUSY:
@@ -1416,7 +1597,7 @@ sm_process_block_8k(modem_softmodem_t *sm, const int16_t *tx_8k, int16_t *rx_8k)
         case SM_STATE_V90_TRAINING:
         case SM_STATE_V90_DATA:
             /* Pump queued downstream bytes from PPP/SLIP/RAS/TCP into v90modem. */
-            if (sm->state == SM_STATE_V90_DATA && sm->data_active) {
+            if (sm->state == SM_STATE_V90_DATA && sm->data_active && !sm->hold) {
                 int space    = v90m_put_space();
                 int used_v90 = v90m_put_used();
                 int room_wm  = (used_v90 < SM_V90_TX_WATERMARK) ? (SM_V90_TX_WATERMARK - used_v90) : 0;
@@ -1438,7 +1619,7 @@ sm_process_block_8k(modem_softmodem_t *sm, const int16_t *tx_8k, int16_t *rx_8k)
             v90m_process_block(tx_8k, rx_8k, SM_BLOCK_8K, sm->law);
 
             if (v90m_is_hungup()) {
-                v90m_end_call();
+                sm_end_v90_call(sm);
                 sm_teardown_data(sm);
                 sm->state = SM_STATE_HUNGUP;
             }
@@ -1450,6 +1631,25 @@ sm_process_block_8k(modem_softmodem_t *sm, const int16_t *tx_8k, int16_t *rx_8k)
             memset(rx_8k, 0, SM_BLOCK_8K * sizeof(int16_t));
             break;
     }
+}
+
+/* Whether an incoming caller is still there. A disconnection only shows up once everything sent
+   before it has been read, so that is kept for when the call gets through. */
+static bool
+sm_caller_waiting(modem_softmodem_t *sm)
+{
+    int wouldblock = 0;
+    int want       = SM_EARLY_RX_BUF_SIZE - sm->early_rx_count;
+    int res;
+
+    if (want <= 0)
+        return true;
+
+    res = plat_netsocket_receive(sm->waitingclientsocket, &sm->early_rx_buf[sm->early_rx_count],
+                                 (unsigned int) want, &wouldblock);
+    if (res > 0)
+        sm->early_rx_count += res;
+    return res > 0 || (res < 0 && wouldblock);
 }
 
 /* 1 ms periodic timer for PPP/SLIP/VServer/TCP socket polling and incoming ring. */
@@ -1477,20 +1677,17 @@ sm_tick_1ms(void *priv)
         ppp_timer_tick(sm->ppp_ctx);
         if (sm->ppp_ctx->state == PPP_STATE_DEAD) {
             sm_log(sm->log, "Softmodem: PPP timer closed link\n");
-            v90m_end_call();
-            sm_teardown_data(sm);
-            if (sm->off_hook)
-                sm->state = SM_STATE_HUNGUP;
+            sm_hangup_after_data(sm);
         }
     }
 
     if (sm->slip_auth_ctx && sm->slip_auth_ctx->active && slip_auth_tick(sm->slip_auth_ctx)) {
         sm_log(sm->log, "Softmodem: SLIP auth timeout\n");
-        v90m_end_call();
-        sm_teardown_data(sm);
-        if (sm->off_hook)
-            sm->state = SM_STATE_HUNGUP;
+        sm_hangup_after_data(sm);
     }
+
+    if (sm->closing)
+        sm_closing_tick(sm);
 
     /* Non-blocking TCP outgoing connect completion while ringing. */
     if (sm->tcp_connecting && sm->clientsocket != (SOCKET) -1) {
@@ -1528,17 +1725,25 @@ sm_tick_1ms(void *priv)
                 }
             } else if (!wouldblock) {
                 sm_log(sm->log, "Softmodem: TCP send error -> hangup\n");
-                v90m_end_call();
+                sm_end_v90_call(sm);
                 sm_teardown_data(sm);
                 sm->state = SM_STATE_HUNGUP;
                 return;
             } else if (sm->send_deadline_ms && ++sm->tx_stall_ms >= sm->send_deadline_ms) {
                 sm_log(sm->log, "Softmodem: TCP send deadline exceeded -> hangup\n");
-                v90m_end_call();
+                sm_end_v90_call(sm);
                 sm_teardown_data(sm);
                 sm->state = SM_STATE_HUNGUP;
                 return;
             }
+        }
+
+        if (sm->early_rx_count > 0) {
+            if (sm->telnet_mode)
+                sm_process_telnet(sm, sm->early_rx_buf, sm->early_rx_count);
+            else
+                sm_push_downstream(sm, sm->early_rx_buf, sm->early_rx_count);
+            sm->early_rx_count = 0;
         }
 
         if (sm->clientsocket != (SOCKET) -1) {
@@ -1555,10 +1760,7 @@ sm_tick_1ms(void *priv)
                         sm_push_downstream(sm, buf, res);
                 } else if (res == 0 || !wouldblock) {
                     sm_log(sm->log, "Softmodem: TCP peer closed -> hangup\n");
-                    v90m_end_call();
-                    sm_teardown_data(sm);
-                    sm->state = SM_STATE_HUNGUP;
-                    return;
+                    sm_hangup_after_data(sm);
                 }
             }
         }
@@ -1571,8 +1773,17 @@ sm_tick_1ms(void *priv)
             if (sm->waitingclientsocket != (SOCKET) -1) {
                 sm->incoming_ringing = true;
                 sm->incoming_ring_ms = 0;
+                sm->early_rx_count   = 0;
                 sm_log(sm->log, "Softmodem: Incoming TCP call -> RING\n");
             }
+        }
+        if (sm->incoming_ringing && !sm_caller_waiting(sm)) {
+            sm_log(sm->log, "Softmodem: Caller hung up before the call was answered\n");
+            plat_netsocket_close(sm->waitingclientsocket);
+            sm->waitingclientsocket = (SOCKET) -1;
+            sm->incoming_ringing    = false;
+            sm->early_rx_count      = 0;
+            sm_update_gpi(sm, sm->gpi_state & ~SM_GPIO_LINE1_RI);
         }
         if (sm->incoming_ringing) {
             int      ri_on = modem_line_tone_ring_on(sm->region, sm->incoming_ring_ms);
@@ -1595,9 +1806,13 @@ softmodem_set_rate(modem_softmodem_t *sm, uint32_t rate)
     if (!sm || rate < 7200 || rate > 48000)
         return;
     if (sm->codec_rate != rate) {
-        sm->codec_rate = rate;
         sm_log(sm->log, "Softmodem: Codec sample rate set to %u Hz\n", rate);
-        sm_init_resamplers(sm);
+        if (sm->off_hook) {
+            sm_change_rate(sm, rate);
+        } else {
+            sm->codec_rate = rate;
+            sm_init_resamplers(sm);
+        }
     }
 }
 
@@ -1617,6 +1832,7 @@ softmodem_set_gpo(modem_softmodem_t *sm, uint16_t gpo)
     if (new_oh) {
         sm_log(sm->log, "Softmodem: OFF-HOOK\n");
         sm_init_resamplers(sm);
+        memset(sm->rx_8k_hist, 0, sizeof(sm->rx_8k_hist));
         v90m_dtmf_reset(sm->dtmf);
         sm->dial_len        = 0;
         sm->dial_buf[0]     = '\0';
@@ -1630,7 +1846,7 @@ softmodem_set_gpo(modem_softmodem_t *sm, uint16_t gpo)
             sm->waitingclientsocket = (SOCKET) -1;
             sm->is_local_ip         = false;
             sm->tcp_connected       = true;
-            sm_start_v90_answer(sm);
+            sm_start_v90_call(sm, true); /* the guest is the one answering */
         } else {
             sm->state = SM_STATE_DIAL_TONE;
             modem_line_tone_set_state(&sm->line_tone, MODEM_LINE_TONE_DIAL);
@@ -1640,6 +1856,54 @@ softmodem_set_gpo(modem_softmodem_t *sm, uint16_t gpo)
         sm_log(sm->log, "Softmodem: ON-HOOK\n");
         sm_hangup(sm);
     }
+}
+
+void
+softmodem_call(modem_softmodem_t *sm, const char *number, bool internet, uint32_t port_speed)
+{
+    if (!sm)
+        return;
+    sm->courier = port_speed;
+    sm->hold    = false;
+    softmodem_set_gpo(sm, sm->gpo_state | SM_GPIO_LINE1_OH);
+    if (sm->state != SM_STATE_DIAL_TONE) /* that answered a call */
+        return;
+    snprintf(sm->dial_buf, sizeof(sm->dial_buf), "%s", internet ? "0000" : number);
+    sm->dial_len = (int) strlen(sm->dial_buf);
+    sm_resolve_and_dial(sm);
+}
+
+bool
+softmodem_online(const modem_softmodem_t *sm)
+{
+    return sm->state == SM_STATE_V90_DATA && sm->data_active;
+}
+
+void
+softmodem_hold(modem_softmodem_t *sm, bool hold)
+{
+    sm->hold = hold;
+}
+
+int
+softmodem_data_read(modem_softmodem_t *sm, uint8_t *data, int len)
+{
+    int n = 0;
+
+    while (n < len && softmodem_online(sm) && fifo8_num_used(&sm->rx_data) > 0)
+        data[n++] = fifo8_pop(&sm->rx_data);
+    return n;
+}
+
+int
+softmodem_data_write(modem_softmodem_t *sm, const uint8_t *data, int len)
+{
+    int n = 0;
+
+    /* Any byte can end the call. */
+    while (n < len && softmodem_online(sm) && sm->tcp_tx_count < (SM_TCP_TX_BUF_SIZE / 2))
+        sm_handle_upstream_byte(sm, data[n++]);
+    return n;
 }
 
 void
@@ -1668,6 +1932,8 @@ softmodem_sample(modem_softmodem_t *sm, int16_t tx_sample,
 
         sm_process_block_8k(sm, sm->tx_8k_buf, rx_8k);
         sm_update_speaker(sm);
+        memcpy(&sm->rx_8k_hist[sm->rx_8k_hist_pos], rx_8k, sizeof(rx_8k)); /* a whole number of blocks */
+        sm->rx_8k_hist_pos = (sm->rx_8k_hist_pos + SM_BLOCK_8K) % SM_RX_HIST_SIZE;
         sm->tx_8k_count -= SM_BLOCK_8K;
         if (sm->tx_8k_count > 0)
             memmove(sm->tx_8k_buf, &sm->tx_8k_buf[SM_BLOCK_8K],
@@ -1697,16 +1963,18 @@ softmodem_sample(modem_softmodem_t *sm, int16_t tx_sample,
 void
 softmodem_reset(modem_softmodem_t *sm)
 {
+    int early_rx_count;
+
     if (!sm)
         return;
     sm->off_hook  = false;
     sm->gpo_state = 0;
+
+    /* A caller who is still ringing stays on the line. Drivers reset the
+       modem when Windows opens it, which can be in the middle of a ring. */
+    early_rx_count = sm->incoming_ringing ? sm->early_rx_count : 0;
     sm_hangup(sm);
-    if (sm->waitingclientsocket != (SOCKET) -1) {
-        plat_netsocket_close(sm->waitingclientsocket);
-        sm->waitingclientsocket = (SOCKET) -1;
-    }
-    sm->incoming_ringing = false;
+    sm->early_rx_count = early_rx_count;
     sm_init_resamplers(sm);
 }
 
@@ -1714,7 +1982,6 @@ modem_softmodem_t *
 softmodem_init(softmodem_gpi_cb_t gpi_cb, void *gpi_priv)
 {
     modem_softmodem_t *sm = (modem_softmodem_t *) calloc(1, sizeof(modem_softmodem_t));
-    v90m_callbacks_t   cbs;
     const char        *phonebook;
     const char        *u;
     const char        *p;
@@ -1745,24 +2012,26 @@ softmodem_init(softmodem_gpi_cb_t gpi_cb, void *gpi_priv)
     sm->send_deadline_ms = (uint32_t) device_get_config_int("send_deadline");
 
 #ifdef ENABLE_MODEM_ADVANCED_CONFIG
-    sm->ppp_auth_type              = device_get_config_int("ppp_auth_type");
-    sm->mppe_bitmask               = device_get_config_int("mppe_bitmask");
-    sm->ppp_compression            = device_get_config_int("ppp_compression");
-    sm->ccp_mode                   = device_get_config_int("ccp_mode");
-    sm->mppe_key_state_mode        = device_get_config_int("mppe_key_state_mode");
-    sm->mppe_format                = device_get_config_int("mppe_format");
-    sm->ipcp_dns_wins_mode         = device_get_config_int("ipcp_dns_wins_mode");
-    sm->ipcp_vj_header_compression = device_get_config_int("ipcp_vj_header_compression");
-    sm->ppp_acfc                   = device_get_config_int("ppp_acfc");
-    sm->ppp_pfc                    = device_get_config_int("ppp_pfc");
-    sm->ppp_numbered_mode          = device_get_config_int("ppp_numbered_mode");
-    sm->ppp_numbered_window        = device_get_config_int("ppp_numbered_window");
-    sm->ppp_sdp                    = device_get_config_int("ppp_sdp");
-    sm->ppp_compound               = device_get_config_int("ppp_compound");
-    sm->ppp_fcs                    = device_get_config_int("ppp_fcs");
-    sm->ppp_lqm                    = device_get_config_int("ppp_lqm");
+    /* For a device without these options. */
+    PPP_CONFIG_APPLY_AUTOMATIC(sm, PPP_SECURITY_AUTOMATIC);
+    sm->ppp_auth_type              = device_get_config_int_ex("ppp_auth_type", (int) sm->ppp_auth_type);
+    sm->mppe_bitmask               = device_get_config_int_ex("mppe_bitmask", (int) sm->mppe_bitmask);
+    sm->ppp_compression            = device_get_config_int_ex("ppp_compression", (int) sm->ppp_compression);
+    sm->ccp_mode                   = device_get_config_int_ex("ccp_mode", (int) sm->ccp_mode);
+    sm->mppe_key_state_mode        = device_get_config_int_ex("mppe_key_state_mode", (int) sm->mppe_key_state_mode);
+    sm->mppe_format                = device_get_config_int_ex("mppe_format", (int) sm->mppe_format);
+    sm->ipcp_dns_wins_mode         = device_get_config_int_ex("ipcp_dns_wins_mode", (int) sm->ipcp_dns_wins_mode);
+    sm->ipcp_vj_header_compression = device_get_config_int_ex("ipcp_vj_header_compression", (int) sm->ipcp_vj_header_compression);
+    sm->ppp_acfc                   = device_get_config_int_ex("ppp_acfc", (int) sm->ppp_acfc);
+    sm->ppp_pfc                    = device_get_config_int_ex("ppp_pfc", (int) sm->ppp_pfc);
+    sm->ppp_numbered_mode          = device_get_config_int_ex("ppp_numbered_mode", (int) sm->ppp_numbered_mode);
+    sm->ppp_numbered_window        = device_get_config_int_ex("ppp_numbered_window", (int) sm->ppp_numbered_window);
+    sm->ppp_sdp                    = device_get_config_int_ex("ppp_sdp", (int) sm->ppp_sdp);
+    sm->ppp_compound               = device_get_config_int_ex("ppp_compound", (int) sm->ppp_compound);
+    sm->ppp_fcs                    = device_get_config_int_ex("ppp_fcs", (int) sm->ppp_fcs);
+    sm->ppp_lqm                    = device_get_config_int_ex("ppp_lqm", (int) sm->ppp_lqm);
 #    ifdef ENABLE_MODEM_IPV6
-    sm->ppp_ipv6 = device_get_config_int("ppp_ipv6");
+    sm->ppp_ipv6 = device_get_config_int_ex("ppp_ipv6", (int) sm->ppp_ipv6);
 #    else
     sm->ppp_ipv6 = PPP_IPV6_DISABLED;
 #    endif
@@ -1796,12 +2065,11 @@ softmodem_init(softmodem_gpi_cb_t gpi_cb, void *gpi_priv)
 #if defined(ENABLE_MODEM_LOG) && defined(ENABLE_MODEM_DEBUG)
     verbose = softmodem_do_log ? 1 : 0;
 #endif
-    memset(&cbs, 0, sizeof(cbs));
-    cbs.on_rx_data      = sm_v90_on_rx_data;
-    cbs.on_connected    = sm_v90_on_connected;
-    cbs.on_disconnected = sm_v90_on_disconnected;
-    cbs.priv            = sm;
-    v90m_init(&cbs, verbose);
+    sm->v90m_cbs.on_rx_data      = sm_v90_on_rx_data;
+    sm->v90m_cbs.on_connected    = sm_v90_on_connected;
+    sm->v90m_cbs.on_disconnected = sm_v90_on_disconnected;
+    sm->v90m_cbs.priv            = sm;
+    v90m_init(verbose);
 
     sm->dtmf = v90m_dtmf_create(sm_dtmf_callback, sm);
     fifo8_create(&sm->rx_data, MODEM_DATA_FIFO_SIZE);

@@ -6778,6 +6778,7 @@ aic_pci_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
 #define AHA2940UW_V123_ROM "roms/scsi/adaptec/aha2940uw_v123.bin"
 #define AHA2940UW_V121_ROM "roms/scsi/adaptec/aha2940uw_v121.bin"
 #define AHA2940UW_V125_ROM "roms/scsi/adaptec/aha2940uw_v125.bin"
+#define AHA2940UW_V132S8_ROM "roms/scsi/adaptec/aha2940uw_v132s8.bin"
 #define AHA2940UW_V134_ROM "roms/scsi/adaptec/aha2940uw_v134.bin"
 #define AHA2940UW_V220_ROM "roms/scsi/adaptec/aha2940uw_v220.bin"
 #define AHA2940_V111_ROM   "roms/scsi/adaptec/aha2940_v111.bin"
@@ -7169,7 +7170,7 @@ aic_init(const device_t *info)
         params.default_content = nvr;
         params.filename        = fn;
         dev->eeprom            = (nmc93cxx_eeprom_t *) device_add_inst_params(&nmc93cxx_device,
-                                                                              device_get_instance(),
+                                                                              device_get_instance() + 8,
                                                                               &params);
         if (dev->eeprom == NULL) {
             free(dev);
@@ -7332,7 +7333,7 @@ aic7896_init(const device_t *info)
     params.filename        = fn;
     card->core[0].eeprom = card->core[1].eeprom =
         (nmc93cxx_eeprom_t *) device_add_inst_params(&nmc93cxx_device,
-                                                     device_get_instance(),
+                                                     device_get_instance() + 8,
                                                      &params);
     if (card->core[0].eeprom == NULL) {
         aic7896_close(card);
@@ -7513,6 +7514,15 @@ static const device_config_t aha2940u_config[] = {
                 .local         = 0,
                 .size          = 65536,
                 .files         = { AHA2940UW_V125_ROM, "" }
+            },
+            {
+                .name          = "Version 1.32S8",
+                .internal_name = "v1_32_s8",
+                .bios_type     = BIOS_NORMAL,
+                .files_no      = 1,
+                .local         = 0,
+                .size          = 32768,
+                .files         = { AHA2940UW_V132S8_ROM, "" }
             },
             {
                 .name          = "Version 1.34.3",

@@ -82,6 +82,7 @@ typedef struct PIT {
     int     alt_gen; /* the Alternate Access Mode entry alt_seq belongs to */
 
     uint64_t   pit_const;
+    int        rising_edge_skipped; /* the timer is set to the next falling edge */
 
     void *dev_priv;
 } pit_t;

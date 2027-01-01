@@ -52,6 +52,7 @@ uint32_t      *video_16to32;
 uint32_t       video_timing_generation;
 int            enable_overscan;
 int            vga_on;
+vga_window_t   vga_window;
 int            gfxcard[GFXCARD_MAX];
 int            video_fullscreen_scale;
 video_timing_t video_timing_default = { 0 };

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"PO-Revision-Date: 2026-12-21 11:34+0000\n"
+"PO-Revision-Date: 2026-12-31 12:56+0000\n"
 "Last-Translator: BlueRain-debug <bluerain.debug@gmail.com>\n"
 "Language-Team: Chinese (Simplified Han script) <https://weblate.86box.net/"
 "projects/86box/86box/zh_Hans/>\n"
@@ -257,6 +257,9 @@ msgstr "NTSC-Japan (NTSC-M-JP)"
 msgid "%1 (%L2 fields/s)"
 msgstr "%1 (%L2 场/秒)"
 
+msgid "%1 (%L2 MHz)"
+msgstr "%1 (%L2 MHz)"
+
 msgid "Images"
 msgstr "图片"
 
@@ -484,6 +487,9 @@ msgstr "首选项"
 msgid "Sound Gain"
 msgstr "音量增益"
 
+msgid "%1 dB"
+msgstr "%1 dB"
+
 msgid "New Image"
 msgstr "新建镜像"
 
@@ -534,6 +540,12 @@ msgstr "处理器"
 
 msgid "Performance"
 msgstr "性能"
+
+msgid "Win + F1-F12 act as Fn + F1-F12"
+msgstr "将 Win + F1–F12 映射为 Fn + F1–F12"
+
+msgid "Docked in an Enhanced Port Replicator"
+msgstr "已连接增强型端口复制器"
 
 msgid "Machine type:"
 msgstr "机器类型:"
@@ -857,8 +869,23 @@ msgstr "内部 LPT 的 ECP DMA:"
 msgid "Floppy disk controller:"
 msgstr "软盘控制器:"
 
+msgid "Floppy disk controller"
+msgstr "软盘控制器"
+
+msgid "U 8272 D C08 (4 and 8 MHz)"
+msgstr "U 8272 D C08 (4 和 8 MHz)"
+
 msgid "CD-ROM controller:"
 msgstr "CD-ROM 控制器:"
+
+msgid "CD-ROM interface"
+msgstr "CD-ROM 接口"
+
+msgid "CD-ROM interface address"
+msgstr "CD-ROM 接口地址"
+
+msgid "Enable Creative CD-ROM interface (MKE)"
+msgstr "启用 Creative CD-ROM 接口 (MKE)"
 
 msgid "Mitsumi interface"
 msgstr "三美 (Mitsumi) 接口"
@@ -904,6 +931,9 @@ msgstr "第三 IDE 控制器"
 
 msgid "Quaternary IDE controller"
 msgstr "第四 IDE 控制器"
+
+msgid "80-conductor cable"
+msgstr "80 芯排线"
 
 msgid "Hard disk controllers"
 msgstr "硬盘控制器"
@@ -953,6 +983,9 @@ msgstr "总线:"
 msgid "Channel:"
 msgstr "通道："
 
+msgid "Unit %1"
+msgstr "单元 %1"
+
 msgid "%1 (Onboard)"
 msgstr "%1 (板载)"
 
@@ -964,6 +997,18 @@ msgstr "板载"
 
 msgid "Onboard %1"
 msgstr "板载 %1"
+
+msgid "Onboard S3 86C928 (1 MB, An/U8W)"
+msgstr "板载 S3 86C928 (1 MB, An/U8W)"
+
+msgid "Onboard Cirrus Logic GD5430 window accelerator"
+msgstr "板载 Cirrus Logic GD5430 窗口加速器"
+
+msgid "WSN-V MPEG board (MELCO MBO-D, S3 Scenic/MX2)"
+msgstr "WSN-V MPEG 解码板 (MELCO MBO-D, S3 Scenic/MX2)"
+
+msgid "WSN-V FM sound board (MELCO SRO-F, YMF288)"
+msgstr "WSN-V FM 音源板 (MELCO SRO-F, YMF288)"
 
 msgid "Onboard controller"
 msgstr "板载控制器"
@@ -997,6 +1042,21 @@ msgstr "磁头(H):"
 
 msgid "Cylinders:"
 msgstr "柱面(C):"
+
+msgid "Sector size:"
+msgstr "扇区大小:"
+
+msgid "Sector size in bytes"
+msgstr "扇区大小（字节）:"
+
+msgid "256-byte sector images are only offered on PC-98 machines"
+msgstr "仅在 PC-98 系列机型上提供扇区大小为 256 字节的镜像选项"
+
+msgid "PC-9801-27 uses 256-byte sectors for SASI hard disks"
+msgstr "PC-9801-27 内置硬盘使用 256 字节的扇区"
+
+msgid "Image creation on this interface uses 512-byte sectors"
+msgstr "在此界面创建的镜像文件将使用 512 字节的扇区"
 
 msgid "Size (MB):"
 msgstr "大小 (MB):"
@@ -1067,11 +1127,14 @@ msgstr "光盘:"
 msgid "MO drives"
 msgstr "磁光盘驱动器"
 
+msgid "MO:"
+msgstr "MO 盘 (磁光盘):"
+
 msgid "MD DATA drives"
 msgstr "MD DATA 驱动器"
 
-msgid "MO:"
-msgstr "MO 盘 (磁光盘):"
+msgid "MD DATA:"
+msgstr "MD DATA:"
 
 msgid "Removable disk drives"
 msgstr "可移动磁盘驱动器"
@@ -1142,6 +1205,15 @@ msgstr "ISABugger 设备"
 msgid "POST card"
 msgstr "自检 (POST) 卡"
 
+msgid "USRobotics Courier V.Everything internal modem"
+msgstr "USRobotics Courier V.Everything 内置调制解调器"
+
+msgid "VirtIO entropy source"
+msgstr "VirtIO 熵源"
+
+msgid "VirtIO memory balloon"
+msgstr "VirtIO 内存气球"
+
 msgid "Error"
 msgstr "错误"
 
@@ -1171,6 +1243,18 @@ msgstr "磁带(&T) %1 (%2): %3"
 
 msgid "Tape images"
 msgstr "磁带镜像"
+
+msgid "Drive model"
+msgstr "驱动器型号"
+
+msgid "Cartridge image"
+msgstr "磁带盒镜像"
+
+msgid "Cartridge capacity"
+msgstr "磁带盒容量"
+
+msgid "Write protect"
+msgstr "写保护"
 
 msgid "Image %1"
 msgstr "镜像 %1"
@@ -1271,6 +1355,18 @@ msgstr "串口"
 msgid "Serial ports:"
 msgstr "串口:"
 
+msgid "Adapters"
+msgstr "适配器"
+
+msgid "Primary (COM1, COM2)"
+msgstr "主适配器 (COM1, COM2)"
+
+msgid "Secondary (COM3, COM4)"
+msgstr "次适配器 (COM3, COM4)"
+
+msgid "Both"
+msgstr "两者均启用"
+
 msgid "COM1:"
 msgstr "COM1:"
 
@@ -1352,16 +1448,14 @@ msgstr "移除 CF 卡(&R)"
 msgid "Could not use %1 as a CompactFlash image."
 msgstr "无法将 %1 用作 CF 卡镜像。"
 
-msgid "PCMCIA"
-msgstr "PCMCIA"
+msgid "PCMCIA:"
+msgstr "PCMCIA:"
 
 msgid "PC Card bridge:"
 msgstr "PC 卡桥接器:"
 
-msgid "An Intel 82365SL-compatible PC Card (PCMCIA) controller with two sockets, as found in laptops and on PC Card adapter cards.\nDOS card and socket services, Windows 95/98 and Linux find it."
-msgstr ""
-"兼容 Intel 82365SL 的双插槽 PC 卡 (PCMCIA) 控制器，常见于笔记本电脑和 PC 卡转接卡。\n"
-"DOS 的 Card Services 和 Socket Services、Windows 95/98 以及 Linux 均可识别此控制器。"
+msgid "Intel 82365SL-compatible PC Card controllers, as found in laptops and on PC Card adapter cards."
+msgstr "兼容 Intel 82365SL 的 PC 卡控制器，常见于笔记本电脑和 PC 卡转接卡。"
 
 msgid "Network:"
 msgstr "网络:"
@@ -1526,6 +1620,9 @@ msgstr "无"
 msgid "%1 MB (CHS: %2, %3, %4)"
 msgstr "%1 MB (CHS: %2, %3, %4)"
 
+msgid " (%1 MB, CHS: %2, %3, %4)"
+msgstr " (%1 MB, CHS: %2, %3, %4)"
+
 msgid "Floppy %1 (%2): %3"
 msgstr "软盘 %1 (%2): %3"
 
@@ -1571,6 +1668,11 @@ msgstr "MD DATA %1 (%2): %3"
 msgid "Welcome to 86Box!"
 msgstr "欢迎使用 86Box！"
 
+msgid "<html><head/><body><h1>Welcome to 86Box!</h1><p>To get started, <a href=\"#newmachine\">create a new machine</a>.</p></body></html>"
+msgstr ""
+"<html><head/><body><h1>欢迎使用 86Box！</h1><p>请先<a href=\"#newmachine\">新"
+"建虚拟机</a>。</p></body></html>"
+
 msgid "Internal device"
 msgstr "内部设备"
 
@@ -1585,6 +1687,9 @@ msgstr "我了解风险，仍要继续"
 
 msgid "Driver compatibility"
 msgstr "驱动程序兼容性"
+
+msgid "This file cannot be used here."
+msgstr ""
 
 msgid "Advanced settings differ from their defaults."
 msgstr "高级设置与默认值不同。"
@@ -1844,8 +1949,11 @@ msgstr "1 MB (2HD)"
 msgid "640 KB (2DD)"
 msgstr "640 KB (2DD)"
 
-msgid "Skip BIOS timer checks (CPU upgrades)"
-msgstr "跳过 BIOS 定时器检查 (处理器升级)"
+msgid "CPU mode"
+msgstr "CPU 模式"
+
+msgid "V (V30-8 MHz equivalent)"
+msgstr "V (相当于 8 MHz 的 V30)"
 
 msgid "NEC PC-9801-27 SASI interface"
 msgstr "NEC PC-9801-27 SASI 卡"
@@ -1873,6 +1981,12 @@ msgstr "BIOS ROM 地址开关"
 
 msgid "IRQ 13 (PC-98 mouse clock)"
 msgstr "IRQ 13 (PC-98 鼠标时钟)"
+
+msgid "SCSI bus"
+msgstr "SCSI 总线"
+
+msgid "SCSI ID (not one used by a drive)"
+msgstr "SCSI ID (不可与驱动器共用)"
 
 msgid "Host SCSI ID"
 msgstr "主机 SCSI ID"
@@ -1910,11 +2024,44 @@ msgstr "升级为 Chibi-oto ADPCM 采样内存 (256 KiB)"
 msgid "Sound BIOS at CC000H (SW2)"
 msgstr "CC000H 处的音频 BIOS (SW2)"
 
+msgid "CD audio cabled to line-in"
+msgstr "将 CD 音频线接至线路输入"
+
 msgid "Port base"
 msgstr "端口基址"
 
 msgid "Interrupt level"
 msgstr "中断级别"
+
+msgid "I/O address jumper value (2C2)"
+msgstr "I/O 地址跳线值 (2C2)"
+
+msgid "Interrupt level (1L1)"
+msgstr "中断级别 (1L1)"
+
+msgid "16-foot stop"
+msgstr "16 英尺音栓"
+
+msgid "8-foot stop"
+msgstr "8 英尺音栓"
+
+msgid "4-foot stop"
+msgstr "4 英尺音栓"
+
+msgid "2-foot stop"
+msgstr "2 英尺音栓"
+
+msgid "Channels 1–2 left trim"
+msgstr "通道 1–2 左声道微调"
+
+msgid "Channels 1–2 right trim"
+msgstr "通道 1–2 右声道微调"
+
+msgid "Use onboard mono speaker"
+msgstr "使用板载单声道扬声器"
+
+msgid "Onboard speaker volume"
+msgstr "板载扬声器音量"
 
 msgid "20 MB (8-head)"
 msgstr "20 MB (8 磁头)"
@@ -1964,8 +2111,29 @@ msgstr "卡式磁带 %1: %2"
 msgid "Car&tridge %1: %2"
 msgstr "卡式磁带(&T) %1: %2"
 
+msgid "Cartridge %1 (%2): %3"
+msgstr "卡带 %1 (%2): %3"
+
+msgid "Car&tridge %1 (%2): %3"
+msgstr "卡带(&T) %1 (%2): %3"
+
 msgid "Cartridge images"
 msgstr "卡式磁带镜像"
+
+msgid "Select cartridge image"
+msgstr "选择卡带镜像"
+
+msgid "Hard Disk ROM"
+msgstr "硬盘 ROM"
+
+msgid "Video Titler ROM"
+msgstr "视频字幕机 ROM"
+
+msgid "Unable to load cartridge"
+msgstr "无法加载卡带"
+
+msgid "The cartridge image could not be loaded. Check the file format, ROM checksum, or the matching ROM files are in the same folder."
+msgstr "无法加载卡带镜像。请检查文件格式和 ROM 校验和，并确认配套的 ROM 文件位于同一文件夹中。"
 
 msgid "Resume execution"
 msgstr "恢复执行"
@@ -2014,18 +2182,18 @@ msgstr "已关机"
 
 msgid "%n running"
 msgid_plural "%n running"
-msgstr[0] "%n 正在运行"
+msgstr[0] "%n 台正在运行"
 
 msgid "%n paused"
 msgid_plural "%n paused"
-msgstr[0] "%n 已暂停"
+msgstr[0] "%n 台已暂停"
 
 msgid "%n waiting"
 msgid_plural "%n waiting"
-msgstr[0] "%n 等待中"
+msgstr[0] "%n 台等待中"
 
 msgid "%1 total"
-msgstr "%1 总计"
+msgstr "共 %1 台"
 
 msgid "VMs: %1"
 msgstr "虚拟机: %1"
@@ -2388,11 +2556,11 @@ msgstr "块设备太大，无法用作硬盘。"
 msgid "Block device detected"
 msgstr "检测到块设备"
 
-msgid "Detected block device: %1\nSize: %2 MB\nGeometry: %3 cylinders, %4 heads, %5 sectors"
+msgid "Detected block device: %1\nSize: %2 MB\nGeometry (CHS): %3, %4, %5"
 msgstr ""
 "检测到块设备: %1\n"
 "大小: %2 MB\n"
-"几何结构: %3 柱头, %4 磁头, %5 扇区"
+"几何结构 (CHS): %3, %4, %5"
 
 msgid "Failed to write the disk image."
 msgstr "写入磁盘镜像失败。"
@@ -2492,6 +2660,30 @@ msgstr "父盘与子盘的时间戳不匹配"
 
 msgid "Could not fix VHD timestamp."
 msgstr "无法修复 VHD 时间戳。"
+
+msgid "Slot %1"
+msgstr "盘位 %1"
+
+msgid "Unable to mount disc"
+msgstr "无法挂载光盘"
+
+msgid "The selected image or path could not be assigned to slot %1."
+msgstr "无法将所选镜像或路径分配给盘位 %1。"
+
+msgid "Slot %1: %2%3"
+msgstr "盘位 %1: %2%3"
+
+msgid " [active]"
+msgstr " [当前]"
+
+msgid "No image in this slot"
+msgstr "此盘位没有镜像"
+
+msgid "&CD-ROM %1 (NEC MultiSpin %2X4)"
+msgstr "光盘(&C) %1 (NEC MultiSpin %2X4)"
+
+msgid "CD-ROM %1 (ATAPI NEC MultiSpin %2X4)"
+msgstr "光盘 %1 (ATAPI NEC MultiSpin %2X4)"
 
 msgid "CD-ROM %1 (%2): %3"
 msgstr "光盘 %1 (%2): %3"
@@ -2648,6 +2840,9 @@ msgstr "插槽 %1 中的 GamePad-I 后面无法串接其他控制器。插槽 %2
 msgid "Device"
 msgstr "设备"
 
+msgid "Triggers (combined)"
+msgstr "左右扳机 (合并轴)"
+
 msgid "%1 (X axis)"
 msgstr "%1 (X 轴)"
 
@@ -2679,277 +2874,277 @@ msgid "Open screenshots &folder…"
 msgstr "打开屏幕截图文件夹(&F)…"
 
 msgid "Record &video…"
-msgstr ""
+msgstr "录制视频(&V)…"
 
 msgid "Stop video recor&ding"
-msgstr ""
+msgstr "停止录制视频(&D)"
 
 msgid "Open recordin&gs folder…"
-msgstr ""
+msgstr "打开录像文件夹(&G)…"
 
 msgid "FFV1 / FLAC (MKV, lossless)"
-msgstr ""
+msgstr "FFV1 / FLAC (MKV，无损)"
 
 msgid "Record Video"
-msgstr ""
+msgstr "录制视频"
 
 msgid "WebM (built-in)"
-msgstr ""
+msgstr "WebM (内置)"
 
 msgid "Encoder:"
-msgstr ""
+msgstr "编码器:"
 
 msgid "Monitor:"
-msgstr ""
+msgstr "显示器:"
 
 msgid "Raw display"
-msgstr ""
+msgstr "原始画面"
 
 msgid "Renderer output (with shaders)"
-msgstr ""
+msgstr "渲染器输出 (含着色器)"
 
 msgid "Renderer output includes window scaling, aspect ratio, filter, and shaders (excluding OSD). Vulkan pauses capture while minimized."
-msgstr ""
+msgstr "渲染器输出包含窗口缩放、宽高比、滤镜和着色器效果，不含屏幕叠加信息 (OSD)。使用 Vulkan 时，窗口最小化会暂停捕获。"
 
 msgid "Video"
-msgstr ""
+msgstr "视频"
 
 msgid "Close"
-msgstr ""
+msgstr "关闭"
 
 msgid "Stop"
-msgstr ""
+msgstr "停止"
 
 msgid "Custom"
-msgstr ""
+msgstr "自定义"
 
 msgid "Resolution:"
-msgstr ""
+msgstr "分辨率:"
 
 msgid "Width"
-msgstr ""
+msgstr "宽度"
 
 msgid "Height"
-msgstr ""
+msgstr "高度"
 
 msgid "Fit resolution to aspect ratio"
-msgstr ""
+msgstr "使分辨率适应宽高比"
 
 msgid "Shrinks output resolution to match aspect ratio, avoiding black bars."
-msgstr ""
+msgstr "缩小输出分辨率以匹配宽高比，避免产生黑边。"
 
 msgid "Match window"
-msgstr ""
+msgstr "匹配窗口"
 
 msgid "Square pixels"
-msgstr ""
+msgstr "方形像素"
 
 msgid "Auto uses 4:3 (or the machine's display ratio) for modes below 640 × 480 and 720-pixel VGA modes, and square pixels otherwise."
-msgstr ""
+msgstr "自动模式下，低于 640 × 480 的显示模式和 720 像素宽的 VGA 模式使用 4:3 (或机型的显示宽高比)，其他模式使用方形像素。"
 
 msgid "Horizontal aspect ratio"
-msgstr ""
+msgstr "宽高比的水平分量"
 
 msgid "Vertical aspect ratio"
-msgstr ""
+msgstr "宽高比的垂直分量"
 
 msgid "Custom ratio:"
-msgstr ""
+msgstr "自定义比例:"
 
 msgid "Keep aspect ratio"
-msgstr ""
+msgstr "保持宽高比"
 
 msgid "Integer scale"
-msgstr ""
+msgstr "整数缩放"
 
 msgid "Stretch to fill"
-msgstr ""
+msgstr "拉伸填充"
 
 msgid "Stretch mode:"
-msgstr ""
+msgstr "拉伸模式:"
 
 msgid "Sharp"
-msgstr ""
+msgstr "锐利"
 
 msgid "Nearest"
-msgstr ""
+msgstr "最近邻"
 
 msgid "Filter method:"
-msgstr ""
+msgstr "滤波方式:"
 
 msgid "Input:"
-msgstr ""
+msgstr "输入:"
 
 msgid "Output resolution is fixed when recording starts."
-msgstr ""
+msgstr "开始录制后，输出分辨率将保持不变。"
 
 msgid "Output:"
-msgstr ""
+msgstr "输出:"
 
 msgid "Variable (all frames)"
-msgstr ""
+msgstr "可变 (所有帧)"
 
 msgid "Variable (max)"
-msgstr ""
+msgstr "可变 (限制上限)"
 
 msgid "Constant"
-msgstr ""
+msgstr "固定"
 
 msgid "Frame rate:"
-msgstr ""
+msgstr "帧率:"
 
 msgid "4:2:0 (compatible)"
-msgstr ""
+msgstr "4:2:0 (兼容)"
 
 msgid "4:4:4 (full color)"
-msgstr ""
+msgstr "4:4:4 (全色度)"
 
 msgid "Color format:"
-msgstr ""
+msgstr "颜色格式:"
 
 msgid "Drop frames"
-msgstr ""
+msgstr "丢帧"
 
 msgid "Slow down machine"
-msgstr ""
+msgstr "降低虚拟机速度"
 
 msgid "When behind:"
-msgstr ""
+msgstr "录制跟不上时:"
 
 msgid "Codec:"
-msgstr ""
+msgstr "编解码器:"
 
 msgid "Constant quality"
-msgstr ""
+msgstr "恒定质量"
 
 msgid "Bitrate"
-msgstr ""
+msgstr "码率"
 
 msgid "Rate control:"
-msgstr ""
+msgstr "码率控制:"
 
 msgid "0 = best quality, 63 = smallest file."
-msgstr ""
+msgstr "0 表示质量最高，63 表示文件最小。"
 
 msgid "Quantizer:"
-msgstr ""
+msgstr "量化参数:"
 
 msgid " kbps"
-msgstr ""
+msgstr " kbps"
 
 msgid "Bitrate:"
-msgstr ""
+msgstr "码率:"
 
 msgid "0 = slowest, 9 = fastest. Values below 4 may not keep up."
-msgstr ""
+msgstr "0 表示最慢，9 表示最快。低于 4 时可能跟不上录制速度。"
 
 msgid "Encoder speed:"
-msgstr ""
+msgstr "编码速度:"
 
 msgid "Threads:"
-msgstr ""
+msgstr "线程数:"
 
 msgid " s"
-msgstr ""
+msgstr " 秒"
 
 msgid "Keyframe interval:"
-msgstr ""
+msgstr "关键帧间隔:"
 
 msgid "Preset:"
-msgstr ""
+msgstr "预设:"
 
 msgid "FFmpeg options"
-msgstr ""
+msgstr "FFmpeg 选项"
 
 msgid "Options:"
-msgstr ""
+msgstr "选项:"
 
 msgid "Record sound"
-msgstr ""
+msgstr "录制声音"
 
 msgid "Records emulated audio. Host MIDI output devices are not included."
-msgstr ""
+msgstr "录制模拟的音频，不包含主机 MIDI 输出设备的声音。"
 
 msgid "Apply sound gain and mute"
-msgstr ""
+msgstr "应用音频增益和静音设置"
 
 msgid "Opus bitrate:"
-msgstr ""
+msgstr "Opus 码率:"
 
 msgid "All monitors"
-msgstr ""
+msgstr "所有显示器"
 
 msgid "Window size (%1x)"
-msgstr ""
+msgstr "窗口大小 (%1 倍)"
 
 msgid "Native (%1x)"
-msgstr ""
+msgstr "原生分辨率 (%1 倍)"
 
 msgid "Each monitor is saved to a separate file (_monitor1, _monitor2, etc.)."
-msgstr ""
+msgstr "每台显示器的画面将分别保存到独立文件中 (_monitor1、_monitor2 等)。"
 
 msgid "WebM files"
-msgstr ""
+msgstr "WebM 文件"
 
 msgid "Please specify an output file."
-msgstr ""
+msgstr "请指定输出文件。"
 
 msgid "%1 already exists. Overwrite it?"
-msgstr ""
+msgstr "%1 已存在。是否覆盖？"
 
 msgid "%1 output files already exist. Overwrite them?"
-msgstr ""
+msgstr "已有 %1 个输出文件。是否覆盖？"
 
 msgid "Could not create directory %1."
-msgstr ""
+msgstr "无法创建目录 %1。"
 
 msgid "Recording: %1, %2"
-msgstr ""
+msgstr "正在录制：%1，%2"
 
 msgid "Finalizing…"
-msgstr ""
+msgstr "正在完成录制…"
 
 msgid "(%1 monitors, %2 frames)"
-msgstr ""
+msgstr "(%1 台显示器，%2 帧)"
 
 msgid "(%1 × %2, %3 frames)"
-msgstr ""
+msgstr "(%1 × %2，%3 帧)"
 
 msgid "%1 frames dropped."
-msgstr ""
+msgstr "已丢弃 %1 帧。"
 
 msgid "Recorded %1 (%2 monitors, %3) to %4."
-msgstr ""
+msgstr "已录制 %1 (%2 台显示器，%3)，保存至 %4。"
 
 msgid "Recorded %1 to %2 (%3)."
-msgstr ""
+msgstr "已录制 %1，保存至 %2 (%3)。"
 
 msgid "Recording failed."
-msgstr ""
+msgstr "录制失败。"
 
 msgid "This recording format is not supported in this build."
-msgstr ""
+msgstr "此构建版本不支持该录制格式。"
 
 msgid "Could not write to output file."
-msgstr ""
+msgstr "无法写入输出文件。"
 
 msgid "Video encoder error."
-msgstr ""
+msgstr "视频编码器出错。"
 
 msgid "Audio encoder error."
-msgstr ""
+msgstr "音频编码器出错。"
 
 msgid "Audio loopback is not supported by this OpenAL library. Disable sound recording or use OpenAL Soft."
-msgstr ""
+msgstr "当前 OpenAL 库不支持音频回环。请禁用声音录制或改用 OpenAL Soft。"
 
 msgid "Could not start FFmpeg."
-msgstr ""
+msgstr "无法启动 FFmpeg。"
 
 msgid "FFmpeg exited with an error."
-msgstr ""
+msgstr "FFmpeg 异常退出。"
 
 msgid "No video frames were captured from the monitor."
-msgstr ""
+msgstr "未从显示器捕获到视频帧。"
 
 msgid "Appl&y fullscreen stretch mode when maximized"
 msgstr "最大化时应用全屏拉伸模式(&Y)"
@@ -3061,6 +3256,12 @@ msgstr "MiB"
 
 msgid "GiB"
 msgstr "GiB"
+
+msgid "%1 KiB"
+msgstr "%1 KiB"
+
+msgid "%1 MiB"
+msgstr "%1 MiB"
 
 msgid "Adapter 1"
 msgstr "适配器 1"
@@ -3191,47 +3392,11 @@ msgstr "模拟 MIDI 线缆延迟"
 msgid "BIOS file"
 msgstr "BIOS 文件"
 
-msgid "BIOS file (ROM #1)"
-msgstr "BIOS 文件 (ROM 1)"
-
-msgid "BIOS file (ROM #2)"
-msgstr "BIOS 文件 (ROM 2)"
-
-msgid "BIOS file (ROM #3)"
-msgstr "BIOS 文件 (ROM 3)"
-
-msgid "BIOS file (ROM #4)"
-msgstr "BIOS 文件 (ROM 4)"
-
 msgid "BIOS address"
 msgstr "BIOS 地址"
 
-msgid "BIOS address (ROM #1)"
-msgstr "BIOS 地址 (ROM 1)"
-
-msgid "BIOS address (ROM #2)"
-msgstr "BIOS 地址 (ROM 2)"
-
-msgid "BIOS address (ROM #3)"
-msgstr "BIOS 地址 (ROM 3)"
-
-msgid "BIOS address (ROM #4)"
-msgstr "BIOS地址 (ROM 4)"
-
 msgid "Enable BIOS extension ROM Writes"
 msgstr "启用 BIOS 扩展 ROM 写入功能"
-
-msgid "Enable BIOS extension ROM Writes (ROM #1)"
-msgstr "启用 BIOS 扩展 ROM 写入功能 (ROM 1)"
-
-msgid "Enable BIOS extension ROM Writes (ROM #2)"
-msgstr "启用 BIOS 扩展 ROM 写入功能 (ROM 2)"
-
-msgid "Enable BIOS extension ROM Writes (ROM #3)"
-msgstr "启用 BIOS 扩展 ROM 写入功能 (ROM 3)"
-
-msgid "Enable BIOS extension ROM Writes (ROM #4)"
-msgstr "启用 BIOS 扩展 ROM 写入功能 (ROM 4)"
 
 msgid "Linear framebuffer base"
 msgstr "线性帧缓冲基址"
@@ -3253,6 +3418,9 @@ msgstr "硬盘"
 
 msgid "BIOS Revision"
 msgstr "BIOS修订版本"
+
+msgid "Tekram DC-390F BIOS 3.23 (incl. 0 sec delay option)"
+msgstr "Tekram DC-390F BIOS 3.23 (含 0 秒延迟选项)"
 
 msgid "BIOS Version"
 msgstr "BIOS 版本"
@@ -3284,17 +3452,38 @@ msgstr "反转颜色"
 msgid "BIOS size"
 msgstr "BIOS 大小"
 
-msgid "BIOS size (ROM #1)"
-msgstr "BIOS 大小 (ROM 1)"
+msgid "ROM file"
+msgstr ""
 
-msgid "BIOS size (ROM #2)"
-msgstr "BIOS 大小 (ROM 2)"
+msgid "Socket 1"
+msgstr ""
 
-msgid "BIOS size (ROM #3)"
-msgstr "BIOS 大小 (ROM 3)"
+msgid "Socket 2"
+msgstr ""
 
-msgid "BIOS size (ROM #4)"
-msgstr "BIOS 大小 (ROM 4)"
+msgid "Socket 3"
+msgstr ""
+
+msgid "Socket 4"
+msgstr ""
+
+msgid "Initial firmware"
+msgstr ""
+
+msgid "None (erased)"
+msgstr ""
+
+msgid "DiskOnChip images"
+msgstr ""
+
+msgid "Onboard Expansion Socket"
+msgstr ""
+
+msgid "Battery-backed SRAM, 32 KB"
+msgstr ""
+
+msgid "SRAM images"
+msgstr ""
 
 msgid "Map C0000-C7FFF as UMB"
 msgstr "将 C0000-C7FFF 映射为 UMB"
@@ -3389,6 +3578,105 @@ msgstr "Hz"
 msgid "Buttons"
 msgstr "按钮"
 
+msgid "Port speed"
+msgstr "端口速率"
+
+msgid "Follows the connection"
+msgstr "跟随连接速率"
+
+msgid "Fixed"
+msgstr "固定"
+
+msgid "Fixed with error control"
+msgstr "启用差错控制时固定"
+
+msgid "Flow control to the modem"
+msgstr "发往调制解调器的流量控制"
+
+msgid "CTS and Xon/Xoff"
+msgstr "CTS 和 Xon/Xoff"
+
+msgid "Flow control to the computer"
+msgstr "发往计算机的流量控制"
+
+msgid "CTS follows RTS"
+msgstr "CTS 跟随 RTS"
+
+msgid "Ignore RTS"
+msgstr "忽略 RTS"
+
+msgid "Xon/Xoff from the computer"
+msgstr "来自计算机的 Xon/Xoff"
+
+msgid "Xon/Xoff, not passed on"
+msgstr "Xon/Xoff (不转发)"
+
+msgid "HP Enq/Ack, host"
+msgstr "HP Enq/Ack (主机)"
+
+msgid "HP Enq/Ack, terminal"
+msgstr "HP Enq/Ack (终端)"
+
+msgid "Xon/Xoff without error control"
+msgstr "无差错控制时使用 Xon/Xoff"
+
+msgid "Data set ready"
+msgstr "数据设备就绪 (DSR)"
+
+msgid "On in a call"
+msgstr "通话时开启"
+
+msgid "Pulse, CTS follows carrier"
+msgstr "脉冲，CTS 跟随载波"
+
+msgid "Follows carrier"
+msgstr "跟随载波"
+
+msgid "On in a call, CTS follows carrier"
+msgstr "通话时开启，CTS 跟随载波"
+
+msgid "Connection result codes"
+msgstr "连接结果码"
+
+msgid "Speed and ARQ"
+msgstr "速率和 ARQ"
+
+msgid "Speed, ARQ and modulation"
+msgstr "速率、ARQ 和调制方式"
+
+msgid "All"
+msgstr "全部"
+
+msgid "Break"
+msgstr "中断信号 (Break)"
+
+msgid "Clears data, not sent"
+msgstr "清空数据，不发送"
+
+msgid "Clears data, sent at once"
+msgstr "清空数据，立即发送"
+
+msgid "Sent at once"
+msgstr "立即发送"
+
+msgid "Sent in turn"
+msgstr "按顺序发送"
+
+msgid "Notice loss of DTR after"
+msgstr "DTR 信号消失后的确认延迟"
+
+msgid "Reset when DTR is lost"
+msgstr "DTR 信号消失时重置"
+
+msgid "Show typed characters in a call"
+msgstr "通话时回显键入的字符"
+
+msgid "ATDS0 to ATDS5 dial these. A comma pauses, and W waits for a second dial tone."
+msgstr "使用 ATDS0 到 ATDS5 拨打这些号码。逗号表示暂停，W 表示等待第二次拨号音。"
+
+msgid "Number %1"
+msgstr "号码 %1"
+
 msgid "Serial Port"
 msgstr "串口"
 
@@ -3419,8 +3707,170 @@ msgstr "波特率"
 msgid "TCP/IP listening port"
 msgstr "TCP/IP 监听端口"
 
+msgid "Dialing"
+msgstr "拨号方式"
+
+msgid "Tone"
+msgstr "双音多频"
+
+msgid "Pulse"
+msgstr "脉冲"
+
+msgid "Pulse ratio"
+msgstr "脉冲断续比"
+
+msgid "Result codes"
+msgstr "结果码"
+
+msgid "Basic"
+msgstr "基本"
+
+msgid "Extended"
+msgstr "扩展"
+
+msgid "Advanced (%1)"
+msgstr "高级 (%1)"
+
+msgid "Answer after rings (0 for never)"
+msgstr "振铃多少次后应答 (0 表示不应答)"
+
+msgid "Wait for dial tone"
+msgstr "等待拨号音"
+
+msgid "s"
+msgstr "秒"
+
+msgid "Wait for the other modem"
+msgstr "等待对方调制解调器"
+
+msgid "Pause for a comma"
+msgstr "遇到逗号时暂停"
+
+msgid "Length of tones and gaps"
+msgstr "音调和间隔时长"
+
+msgid "ms"
+msgstr "毫秒"
+
+msgid "Hang up when idle (0 for never)"
+msgstr "空闲多久后挂断 (0 表示不挂断)"
+
+msgid "min"
+msgstr "分钟"
+
+msgid "Speaker"
+msgstr "扬声器"
+
+msgid "On until connected"
+msgstr "连接建立前开启"
+
+msgid "Always on"
+msgstr "始终开启"
+
+msgid "On after dialing until connected"
+msgstr "从拨号结束到连接建立期间开启"
+
+msgid "Speaker volume"
+msgstr "扬声器音量"
+
+msgid "Lowest"
+msgstr "最低"
+
+msgid "Low"
+msgstr "低"
+
+msgid "Medium"
+msgstr "中"
+
+msgid "High"
+msgstr "高"
+
 msgid "Phonebook File"
 msgstr "电话簿文件"
+
+msgid "Telephone line"
+msgstr "电话线路"
+
+msgid "Not connected"
+msgstr "未连接"
+
+msgid "Local exchange"
+msgstr "本地交换机"
+
+msgid "Local exchange, internet and Telnet"
+msgstr "本地交换机、互联网和 Telnet"
+
+msgid "Local exchange and SIP"
+msgstr "本地交换机和 SIP"
+
+msgid "Cellular telephone"
+msgstr "移动电话"
+
+msgid "None: use the telephone line"
+msgstr "无：使用电话线路"
+
+msgid "Motorola"
+msgstr "摩托罗拉"
+
+msgid "Nokia"
+msgstr "诺基亚"
+
+msgid "Ericsson"
+msgstr "爱立信"
+
+msgid "Own telephone number"
+msgstr "本机电话号码"
+
+msgid "Other 86Box machines"
+msgstr "其他 86Box 虚拟机"
+
+msgid "Calls to and from"
+msgstr "允许互拨的范围"
+
+msgid "Machines on this computer"
+msgstr "本机上的虚拟机"
+
+msgid "Machines on the network"
+msgstr "网络上的虚拟机"
+
+msgid "Addresses of other computers"
+msgstr "其他计算机的地址"
+
+msgid "Internet and Telnet"
+msgstr "互联网和 Telnet"
+
+msgid "Internet telephone number"
+msgstr "互联网接入号码"
+
+msgid "Connection type"
+msgstr "连接类型"
+
+msgid "Other end"
+msgstr "对端"
+
+msgid "Phonebook file"
+msgstr "电话簿文件"
+
+msgid "Answer calls on TCP port"
+msgstr "接听来电的 TCP 端口"
+
+msgid "User name"
+msgstr "用户名"
+
+msgid "Sound coding"
+msgstr "音频编码"
+
+msgid "µ-law (America, Japan)"
+msgstr "µ 律 (美国、日本)"
+
+msgid "A-law (elsewhere)"
+msgstr "A 律 (其他地区)"
+
+msgid "Own UDP port (0: any)"
+msgstr "本地 UDP 端口 (0 表示任意端口)"
+
+msgid "Telnet protocol"
+msgstr "Telnet 协议"
 
 msgid "Telnet emulation"
 msgstr "Telnet 仿真"
@@ -3454,6 +3904,9 @@ msgstr "MPU-401 IRQ"
 
 msgid "Receive MIDI input"
 msgstr "接收 MIDI 输入"
+
+msgid "Add loopback noise for diagnostics"
+msgstr "为诊断添加环回噪声"
 
 msgid "Low DMA"
 msgstr "低 DMA"
@@ -3506,6 +3959,9 @@ msgstr "使用 EEPROM 设置"
 msgid "RTC IRQ"
 msgstr "实时时钟的 IRQ"
 
+msgid "GLaTICK BIOS extension"
+msgstr "GLaTICK BIOS 扩展"
+
 msgid "RTC Port Address"
 msgstr "实时时钟的端口地址"
 
@@ -3542,6 +3998,15 @@ msgstr "控制 MIDI 音量"
 msgid "Memory size"
 msgstr "内存大小"
 
+msgid "Delay memory size"
+msgstr "延迟存储器容量"
+
+msgid "64K x 4 (16K words)"
+msgstr "64K × 4 (16K 字)"
+
+msgid "256K x 4 (64K words)"
+msgstr "256K × 4 (64K 字)"
+
 msgid "EMU8000 Address"
 msgstr "EMU8000 地址"
 
@@ -3560,6 +4025,12 @@ msgstr "启用命令 0x04 \"退出 86Box\""
 msgid "Display type"
 msgstr "显示类型"
 
+msgid "Composite (TV)"
+msgstr "复合视频 (电视机)"
+
+msgid "RGB (Monitor)"
+msgstr "RGB (显示器)"
+
 msgid "Composite type"
 msgstr "复合视频类型"
 
@@ -3577,6 +4048,24 @@ msgstr "显示增强板 (GO329)"
 
 msgid "Monitor type"
 msgstr "显示器类型"
+
+msgid "Full Page Pivot (48 kHz)"
+msgstr "Full Page Pivot (48 kHz)"
+
+msgid "PrecisionColor Pivot (Multi-frequency)"
+msgstr "PrecisionColor Pivot (多频)"
+
+msgid "Landscape-only (Multi-frequency)"
+msgstr "仅横向 (多频)"
+
+msgid "Pivot orientation"
+msgstr "屏幕旋转方向"
+
+msgid "Landscape"
+msgstr "横向"
+
+msgid "Portrait"
+msgstr "纵向"
 
 msgid "Character set"
 msgstr "字符集"
@@ -3707,8 +4196,14 @@ msgstr "常规内存"
 msgid "260H (default)"
 msgstr "260H (默认)"
 
-msgid "Fill base memory from (KB, 0 = no fill)"
-msgstr "基本内存填充起始地址 (KB，0 表示不填充)"
+msgid "Fill base memory from (KB)"
+msgstr "基本内存填充起始地址 (KB)"
+
+msgid "Conventional memory start KB (640 = none)"
+msgstr "常规内存起始地址 (KB，640 表示禁用)"
+
+msgid "Conventional fill"
+msgstr "常规内存填充"
 
 msgid "Extended memory start (KB)"
 msgstr "扩展内存起始地址 (KB)"
@@ -3960,7 +4455,7 @@ msgid "Has Quadcolor II daughter board"
 msgstr "Quadcolor II 子卡"
 
 msgid "Alternate monochrome contrast"
-msgstr "翻转单色对比度"
+msgstr "切换单色对比度"
 
 msgid "128 KB"
 msgstr "128 KB"
@@ -4708,7 +5203,7 @@ msgstr "右声道"
 msgid "Allow Flash BIOS Updates"
 msgstr "允许刷写 BIOS 更新"
 
-msgid "Parallel Port"
+msgid "Parallel port"
 msgstr "并行端口"
 
 msgid "Paper Size"
@@ -4741,6 +5236,9 @@ msgstr "草稿"
 msgid "(Near) Letter"
 msgstr "(近似) 信函体质量 (NLQ)"
 
+msgid "Draft font"
+msgstr "草稿模式字体"
+
 msgid "Auto LF"
 msgstr "自动换行"
 
@@ -4749,6 +5247,9 @@ msgstr "明朝体"
 
 msgid "Gothic font"
 msgstr "黑体"
+
+msgid "Font files"
+msgstr "字体文件"
 
 msgid "ESC/P (Japanese)"
 msgstr "ESC/P (日文)"
@@ -5052,8 +5553,8 @@ msgstr "转储…"
 msgid "Commands"
 msgstr "命令"
 
-msgid "Show or hide debugger commands (Ctrl+D)"
-msgstr "显示或隐藏调试器命令(Ctrl+D)"
+msgid "Show or hide debugger commands (%1)"
+msgstr "显示或隐藏调试器命令 (%1)"
 
 msgid "Hex bytes"
 msgstr "十六进制"
@@ -5077,20 +5578,20 @@ msgstr "查找内容: 原始十六进制字节、文本，或按小端序存放�
 msgid "Memory search"
 msgstr "内存搜索"
 
-msgid "Ctrl+F focuses this box; Enter or F3 finds the next match, Shift+F3 the previous."
-msgstr "Ctrl+F 聚焦此框， Enter 或 F3 查找下一个匹配，Shift+F3 查找上一个。"
+msgid "%1 focuses this box; Enter or F3 finds the next match, %2 the previous."
+msgstr "%1 聚焦此框， Enter 或 F3 查找下一个匹配，%2 查找上一个。"
 
 msgid "Find previous"
 msgstr "查找上一个"
 
-msgid "Search upwards from the selection (Shift+F3)"
-msgstr "从选块向上搜索(Shift+F3)"
+msgid "Search upwards from the selection (%1)"
+msgstr "从选块向上搜索 (%1)"
 
 msgid "Find next"
 msgstr "查找下一个"
 
 msgid "Search downwards from the selection (F3)"
-msgstr "从选块向下搜索(F3)"
+msgstr "从选块向下搜索 (F3)"
 
 msgid "Range…"
 msgstr "范围…"
@@ -5363,6 +5864,66 @@ msgstr "输入待搜索内容。"
 msgid "The range ends before it starts."
 msgstr "区间结束点在起始点前。"
 
+msgid "Firmware"
+msgstr "固件"
+
+msgid "Plug and Play ID"
+msgstr "即插即用 ID"
+
+msgid "I-modem, for ISDN"
+msgstr "I-modem (用于 ISDN)"
+
+msgid "Processor use"
+msgstr "处理器占用"
+
+msgid "Run the modem all the time"
+msgstr "始终运行调制解调器"
+
+msgid "Low: stop it when idle or connected"
+msgstr "低占用：空闲或已连接时暂停运行"
+
+msgid "Caller ID"
+msgstr "来电显示"
+
+msgid "American"
+msgstr "美式"
+
+msgid "Russian (for firmware 4.03)"
+msgstr "俄式 (适用于 4.03 固件)"
+
+msgid "Option switches"
+msgstr "选项开关"
+
+msgid "Ignore DTR"
+msgstr "忽略 DTR"
+
+msgid "Do not answer calls"
+msgstr "不接听来电"
+
+msgid "Do not echo commands"
+msgstr "不回显命令"
+
+msgid "Result codes as numbers"
+msgstr "使用数字结果码"
+
+msgid "No result codes"
+msgstr "不返回结果码"
+
+msgid "No result codes when answering"
+msgstr "应答时不返回结果码"
+
+msgid "+++ does not hang up"
+msgstr "输入 +++ 时不挂断"
+
+msgid "Start with factory settings"
+msgstr "启动时使用出厂设置"
+
+msgid "Ignore AT commands"
+msgstr "忽略 AT 命令"
+
+msgid "Always show a carrier"
+msgstr "始终指示存在载波"
+
 msgid "Serial Plug and Play"
 msgstr "串行即插即用"
 
@@ -5447,8 +6008,95 @@ msgstr "南部非洲 / 印度"
 msgid "Japan"
 msgstr "日本"
 
+msgid "Highest possible"
+msgstr "最高可用速率"
+
+msgid "No limit"
+msgstr "不限"
+
+msgid "Error control"
+msgstr "差错控制"
+
+msgid "If possible"
+msgstr "尽可能启用"
+
+msgid "Required"
+msgstr "必须启用"
+
+msgid "Error control protocol"
+msgstr "差错控制协议"
+
+msgid "V.42, then MNP"
+msgstr "先尝试 V.42，再尝试 MNP"
+
+msgid "V.42 without detection"
+msgstr "V.42 (跳过检测)"
+
+msgid "Data compression"
+msgstr "数据压缩"
+
+msgid "V.42bis only"
+msgstr "仅 V.42bis"
+
+msgid "Connection speed"
+msgstr "连接速率"
+
+msgid "Lowest speed"
+msgstr "最低速率"
+
+msgid "Call with"
+msgstr "呼叫标准"
+
+msgid "ITU standards"
+msgstr "ITU 标准"
+
+msgid "V.34 above 28800 bps"
+msgstr "超过 28800 bps 的 V.34"
+
+msgid "Guard tone"
+msgstr "保护音"
+
+msgid "Leased line"
+msgstr "专线"
+
+msgid "Country"
+msgstr "国家或地区"
+
+msgid "The telephone line sounds and rings as in this country too. S registers for dialling change with it, and AT&F1 loads the rest of its settings."
+msgstr "电话线路的信号音和铃声也会随所选国家或地区而变化。拨号相关的 S 寄存器会随之更新，执行 AT&F1 可加载其余设置。"
+
+msgid "Line type"
+msgstr "线路类型"
+
+msgid "Germany 1TR6"
+msgstr "德国 1TR6"
+
+msgid "France VNx"
+msgstr "法国 VNx"
+
+msgid "On a European line, ETSI NET3, 1TR6 or VNx, the modem only makes calls if its country is not US/Canada, and rings for calls from modems only after ATS67=8, as they go to its telephone socket. On a National ISDN-2 line it only makes calls after AT*S1= with any number, and on a 5ESS after AT*S1=, AT*S2=, AT*P1= and AT*P2=, then AT&W and a hard reset. The rest is set by commands."
+msgstr "使用欧洲线路 (ETSI NET3、1TR6 或 VNx) 时，国家或地区设为美国/加拿大以外的选项才能拨出。来自其他调制解调器的呼叫会转到电话插口，执行 ATS67=8 后才会振铃。使用 National ISDN-2 线路时，须先用 AT*S1= 设置任意号码才能拨出。使用 5ESS 线路时，须先设置 AT*S1=、AT*S2=、AT*P1= 和 AT*P2=，然后执行 AT&W 并硬重置才能拨出。其余选项通过命令设置。"
+
+msgid "What the modem was sold with. The commands on the other pages can only choose among these."
+msgstr "调制解调器出厂时配备的功能。其他页面上的命令只能从这些功能中选择。"
+
+msgid "Fax"
+msgstr "传真"
+
+msgid "x2 and V.90"
+msgstr "x2 和 V.90"
+
+msgid "Firmware from April 1998 on always has x2 and V.90."
+msgstr "1998 年 4 月及以后的固件均支持 x2 和 V.90。"
+
 msgid "Handshake Modem Standard"
 msgstr "调制解调器握手标准"
+
+msgid "Modem Standard"
+msgstr "调制解调器标准"
+
+msgid "V.8bis negotiation"
+msgstr "V.8bis 协商"
 
 msgid "Automatic (from DTE speed)"
 msgstr "自动 (根据 DTE 速度)"
@@ -5461,6 +6109,9 @@ msgstr "用户名"
 
 msgid "Password"
 msgstr "密码"
+
+msgid "PPP and SLIP"
+msgstr "PPP 与 SLIP"
 
 msgid "PPP Compression and Encryption"
 msgstr "PPP 压缩与加密"
@@ -5507,6 +6158,75 @@ msgstr "强制 (主叫方必须接受)"
 msgid "PPP Keepalive Interval (seconds, 0 = off)"
 msgstr "PPP 保活间隔 (秒，0 = 关闭)"
 
+msgid "Import modem settings"
+msgstr "导入调制解调器设置"
+
+msgid "EEPROM images"
+msgstr "EEPROM 镜像"
+
+msgid "This is not a copy of a Courier modem's settings."
+msgstr "此文件不是 Courier 调制解调器的设置备份。"
+
+msgid "Export modem settings"
+msgstr "导出调制解调器设置"
+
+msgid "The file could not be written."
+msgstr "无法写入文件。"
+
+msgid "Modem settings"
+msgstr "调制解调器设置"
+
+msgid "ISDN line"
+msgstr "ISDN 线路"
+
+msgid "Connection"
+msgstr "连接"
+
+msgid "Features"
+msgstr "功能"
+
+msgid "Computer"
+msgstr "计算机"
+
+msgid "Numbers"
+msgstr "号码"
+
+msgid "Import…"
+msgstr "导入…"
+
+msgid "Modem settings…"
+msgstr "调制解调器设置…"
+
+msgid "Stored settings"
+msgstr "已保存的设置"
+
+msgid "Courier modem (ISA)"
+msgstr "Courier 调制解调器 (ISA)"
+
+msgid "Courier modem (COM%1)"
+msgstr "Courier 调制解调器 (COM%1)"
+
+msgid "The modem's ROM files are missing"
+msgstr "缺少调制解调器的 ROM 文件"
+
+msgid "SIP: registering"
+msgstr "SIP：正在注册"
+
+msgid "SIP: registered"
+msgstr "SIP：已注册"
+
+msgid "SIP: the server refused the user name or password"
+msgstr "SIP：服务器拒绝了用户名或密码"
+
+msgid "SIP: the server does not answer"
+msgstr "SIP：服务器无响应"
+
+msgid "SIP: there is no server of that name"
+msgstr "SIP：找不到该名称的服务器"
+
+msgid "Calls"
+msgstr "呼叫"
+
 msgid "Report received DTMF to the host (<DLE>digit)"
 msgstr "向主机报告接收到的 DTMF (<DLE>数字)"
 
@@ -5518,6 +6238,120 @@ msgstr "模拟器实例间来电显示 (需双方同时启用)"
 
 msgid "Caller ID sent when dialing (number,name)"
 msgstr "拨号时发送的来电显示 (号码,姓名)"
+
+msgid "Rings before answering"
+msgstr "应答前振铃次数"
+
+msgid "Escape character"
+msgstr "转义字符"
+
+msgid "Carriage return character"
+msgstr "回车符"
+
+msgid "Line feed character"
+msgstr "换行符"
+
+msgid "Backspace character"
+msgstr "退格符"
+
+msgid "Wait for dial tone, s"
+msgstr "等待拨号音时间 (秒)"
+
+msgid "Wait for carrier, s"
+msgstr "等待载波时间 (秒)"
+
+msgid "Pause for a comma, s"
+msgstr "逗号暂停时间 (秒)"
+
+msgid "Carrier detect time, 1/10 s"
+msgstr "载波检测时间 (1/10 秒)"
+
+msgid "Carrier loss time, 1/10 s"
+msgstr "载波丢失确认时间 (1/10 秒)"
+
+msgid "Length of tones and gaps, ms"
+msgstr "音调和间隔时长 (毫秒)"
+
+msgid "Escape guard time, 1/50 s"
+msgstr "转义保护时间 (1/50 秒)"
+
+msgid "Bits: reset and originate options"
+msgstr "位设置：重置和主叫选项"
+
+msgid "Bits: hang up on escape"
+msgstr "位设置：转义时挂断"
+
+msgid "Bits: MNP and fallback options"
+msgstr "位设置：MNP 和速率回退选项"
+
+msgid "Inactivity timeout, min"
+msgstr "空闲超时 (分钟)"
+
+msgid "Break length, 1/100 s"
+msgstr "中断信号时长 (1/100 秒)"
+
+msgid "Xon character"
+msgstr "Xon 字符"
+
+msgid "Xoff character"
+msgstr "Xoff 字符"
+
+msgid "DSR pulse time, 1/50 s"
+msgstr "DSR 脉冲时长 (1/50 秒)"
+
+msgid "DTR recognition time, 1/100 s"
+msgstr "DTR 识别时间 (1/100 秒)"
+
+msgid "RTS to CTS delay, 1/100 s"
+msgstr "RTS 到 CTS 的延迟 (1/100 秒)"
+
+msgid "Bits: V.21, V.32, V.42 and MNP options"
+msgstr "位设置：V.21、V.32、V.42 和 MNP 选项"
+
+msgid "V.32 handshake time, 1/10 s"
+msgstr "V.32 握手时间 (1/10 秒)"
+
+msgid "V.21 handshake time, 1/10 s"
+msgstr "V.21 握手时间 (1/10 秒)"
+
+msgid "Bits: V.32bis, V.23 and V.32terbo options"
+msgstr "位设置：V.32bis、V.23 和 V.32terbo 选项"
+
+msgid "Leased line delay, s"
+msgstr "专线延迟 (秒)"
+
+msgid "Bits: no error control at low speeds"
+msgstr "位设置：低速时禁用差错控制"
+
+msgid "Bits: dial security"
+msgstr "位设置：拨号安全"
+
+msgid "Bits: symbol rates and V.8 disabled"
+msgstr "位设置：禁用的符号速率和 V.8"
+
+msgid "Bits: trellis codes disabled"
+msgstr "位设置：禁用的网格编码"
+
+msgid "Bits: V.34 options and V.FC disabled"
+msgstr "位设置：V.34 选项和禁用 V.FC"
+
+msgid "Bits: x2 and V.90 disabled"
+msgstr "位设置：禁用 x2 和 V.90"
+
+msgid "Bits: serial Plug and Play disabled"
+msgstr "位设置：禁用串口即插即用"
+
+msgid "Register"
+msgstr "寄存器"
+
+msgid "Value"
+msgstr "值"
+
+msgid "Meaning"
+msgstr "含义"
+
+msgid "Reserved"
+msgstr "保留"
 
 msgid "Network to guest queue limit (back-pressure)"
 msgstr "网络到客户机队列上限 (背压)"
@@ -5543,8 +6377,11 @@ msgstr "TCP 发送超时"
 msgid "Card:"
 msgstr "扩展卡:"
 
-msgid "Hub:"
-msgstr "集线器:"
+msgid "Hub 1:"
+msgstr "集线器 1:"
+
+msgid "Hub 2:"
+msgstr "集线器 2:"
 
 msgid "Mass storage:"
 msgstr "大容量存储设备:"
@@ -5569,6 +6406,9 @@ msgstr "四口 USB 1.1 集线器"
 
 msgid "USB Mass Storage"
 msgstr "USB 大容量存储设备"
+
+msgid "USB Hub"
+msgstr "USB 集线器"
 
 msgid "Mount folder as a temporary floppy"
 msgstr "将文件夹挂载为临时软盘"
@@ -5815,6 +6655,9 @@ msgstr "串口卡"
 msgid "USB card"
 msgstr "USB 扩展卡"
 
+msgid "CardBus card"
+msgstr "CardBus 卡"
+
 msgid "PCI bridge"
 msgstr "PCI 桥"
 
@@ -5920,6 +6763,12 @@ msgstr "记录动态重编译统计信息"
 msgid "Disable APIC"
 msgstr "禁用 APIC"
 
+msgid "Expose BIOS MP tables"
+msgstr "向客户机提供 BIOS 多处理器 (MP) 表"
+
+msgid "Enable uniprocessor APIC probe mode"
+msgstr "启用单处理器 APIC 探测模式"
+
 msgid "Base memory"
 msgstr "基本内存"
 
@@ -5928,6 +6777,33 @@ msgstr "时钟 1"
 
 msgid "Clock 2"
 msgstr "时钟 2"
+
+msgid "Oscillator crystal"
+msgstr "振荡器晶体"
+
+msgid "16 MHz (stock)"
+msgstr "16 MHz (原厂)"
+
+msgid "20 MHz (stock)"
+msgstr "20 MHz (原厂)"
+
+msgid "Custom/modified"
+msgstr "自定义/改装"
+
+msgid "Drive busy time after a command"
+msgstr "收到命令后驱动器的忙碌时间"
+
+msgid "Instant (not faithful)"
+msgstr "立即完成 (与实机不符)"
+
+msgid "750 ms (measured)"
+msgstr "750 毫秒 (实测)"
+
+msgid "Drive settle time after SRST"
+msgstr "软件复位 (SRST) 后驱动器的稳定时间"
+
+msgid "2.5 s (measured)"
+msgstr "2.5 秒 (实测)"
 
 msgid "Chain address"
 msgstr "菊花链地址"
@@ -5943,6 +6819,12 @@ msgstr "单元 2"
 
 msgid "Unit 3"
 msgstr "单元 3"
+
+msgid "Unit 7"
+msgstr "单元 7"
+
+msgid "7Fh (PC Convertible default)"
+msgstr "7Fh (PC Convertible 默认值)"
 
 msgid "Power-off delay (ms)"
 msgstr "关机延迟 (毫秒)"
@@ -6000,6 +6882,9 @@ msgstr "启用软驱控制器 (跳线)"
 
 msgid "DMA 2 (Fixed IRQ 6)"
 msgstr "DMA 2 (固定使用 IRQ 6)"
+
+msgid "Enable Autoboot"
+msgstr "启用自动引导"
 
 msgid "1.2MB Spindle Speed"
 msgstr "1.2 MB 软驱主轴转速"
@@ -6373,6 +7258,12 @@ msgstr "JP4: 降低时钟频率"
 msgid "JP5: User jumper"
 msgstr "JP5: 用户跳线"
 
+msgid "PC/104 ROM card"
+msgstr "PC/104 ROM 卡"
+
+msgid "ROM image (8 KB to 512 KB)"
+msgstr "ROM 镜像 (8 KB 至 512 KB)"
+
 msgid "Initialize EISA configuration store"
 msgstr "初始化 EISA 配置存储"
 
@@ -6439,6 +7330,12 @@ msgstr "A (16 点阵字体)"
 msgid "B (Font 24)"
 msgstr "B (24 点阵字体)"
 
+msgid "Async adapter (COM1)"
+msgstr "异步通信适配器 (COM1)"
+
+msgid "Async adapter (COM2)"
+msgstr "异步通信适配器 (COM2)"
+
 msgid "EISA slot"
 msgstr "EISA 插槽"
 
@@ -6490,8 +7387,44 @@ msgstr "全双工 (10BASE-T)"
 msgid "Full duplex (10BASE-T and AUI)"
 msgstr "全双工 (10BASE-T 及 AUI)"
 
+msgid "Media type"
+msgstr "介质类型"
+
+msgid "Ignore missing media"
+msgstr "忽略未连接的网络介质"
+
+msgid "Bus"
+msgstr "总线"
+
+msgid "Memory window"
+msgstr "内存窗口"
+
+msgid "Receive DMA"
+msgstr "接收 DMA"
+
+msgid "All frames"
+msgstr "所有帧"
+
+msgid "Bursts"
+msgstr "突发传输"
+
+msgid "64 KB buffer"
+msgstr "64 KB 缓冲区"
+
 msgid "Enable SCSI BIOS"
 msgstr "启用 SCSI BIOS"
+
+msgid "AHA-274xT (twin channel)"
+msgstr "AHA-274xT (双通道)"
+
+msgid "AHA-2744W (Wide, differential)"
+msgstr "AHA-2744W (Wide，差分)"
+
+msgid "AHA-3950U2B (Channel B Narrow SE)"
+msgstr "AHA-3950U2B (通道 B，Narrow SE)"
+
+msgid "AHA-3950U2D (Dual Wide LVD)"
+msgstr "AHA-3950U2D (双通道 Wide LVD)"
 
 msgid "Daughter card address"
 msgstr "子卡地址"
@@ -6523,8 +7456,38 @@ msgstr "波形端口"
 msgid "Mix rear channels into the stereo output"
 msgstr "将后置声道混音到立体声输出"
 
+msgid "CD audio input level"
+msgstr "CD 音频输入电平"
+
 msgid "Game port"
 msgstr "游戏端口"
+
+msgid "Port 1 Address"
+msgstr "端口 1 地址"
+
+msgid "Port 2 Address"
+msgstr "端口 2 地址"
+
+msgid "DSP (system sounds and recording)"
+msgstr "DSP (系统声音和录音)"
+
+msgid "High-level stand-in (fallback)"
+msgstr "高级模拟 (备用)"
+
+msgid "Emulated (runs the driver's programs)"
+msgstr "模拟 DSP (执行驱动加载的程序)"
+
+msgid "DOS FM synthesis (OPL3 stand-in for the DSP's FM program)"
+msgstr "DOS FM 合成 (用 OPL3 代替 DSP 的 FM 程序)"
+
+msgid "Suppress PC speaker pops"
+msgstr "消除 PC 扬声器爆音"
+
+msgid "Write diagnostic log (maestro.log in the machine folder)"
+msgstr "写入诊断日志 (虚拟机文件夹中的 maestro.log)"
+
+msgid "Write register trace (maestro-trace.txt; large)"
+msgstr "记录寄存器访问 (maestro-trace.txt，文件较大)"
 
 msgid "Write diagnostic log"
 msgstr "写入诊断日志"
@@ -6562,6 +7525,18 @@ msgstr "协处理器总线 I/O 宽度 (JU1)"
 msgid "8-bit (top pins closed - required for XT-class 8-bit slots)"
 msgstr "8 位 (短接上方针脚 - XT 级 8 位插槽必需)"
 
+msgid "3D speed"
+msgstr "3D 速度"
+
+msgid "As fast as possible"
+msgstr "全速运行"
+
+msgid "Real card"
+msgstr "与实卡相同"
+
+msgid "Authentic rendering (as on the real card)"
+msgstr "按实卡效果渲染"
+
 msgid "GPU raster backend (uses 1 render thread)"
 msgstr "GPU 光栅化后端 (使用 1 个渲染线程)"
 
@@ -6570,6 +7545,9 @@ msgstr "关闭 (CPU 渲染器)"
 
 msgid "Video capture"
 msgstr "视频采集"
+
+msgid "Video capture:"
+msgstr "视频采集:"
 
 msgid "Direct V-Port input"
 msgstr "V-Port 直接输入"
@@ -6600,6 +7578,54 @@ msgstr "蓝色"
 
 msgid "Dot spacing"
 msgstr "点距"
+
+msgid "DSTN panel settings…"
+msgstr "DSTN 面板设置…"
+
+msgid "DSTN panel settings"
+msgstr "DSTN 面板设置"
+
+msgid "Panel ID"
+msgstr "面板 ID"
+
+msgid "0: 36-bit XGA TFT"
+msgstr "0: 36 位 XGA TFT"
+
+msgid "1: XGA DSTN"
+msgstr "1: XGA DSTN"
+
+msgid "2: Color 18-bit SVGA TFT"
+msgstr "2: 彩色 18 位 SVGA TFT"
+
+msgid "3: SVGA DSTN 120/170Hz"
+msgstr "3: SVGA DSTN 120/170 Hz"
+
+msgid "4: Color 16-bit VGA DSTN"
+msgstr "4: 彩色 16 位 VGA DSTN"
+
+msgid "5: Color 18-bit VGA TFT"
+msgstr "5: 彩色 18 位 VGA TFT"
+
+msgid "6: Color 18-bit SVGA TFT"
+msgstr "6: 彩色 18 位 SVGA TFT"
+
+msgid "7: Color 16-bit SVGA DSTN"
+msgstr "7: 彩色 16 位 SVGA DSTN"
+
+msgid "Simulate DSTN panel response"
+msgstr "模拟 DSTN 面板响应"
+
+msgid "DSTN brightness"
+msgstr "DSTN 亮度"
+
+msgid "DSTN contrast"
+msgstr "DSTN 对比度"
+
+msgid "Native Panel Scaling (Fn+F8)"
+msgstr "面板原生缩放 (Fn+F8)"
+
+msgid "External monitor answers DDC"
+msgstr "外接显示器响应 DDC"
 
 msgid "Panel"
 msgstr "面板"
@@ -6712,17 +7738,41 @@ msgstr "彩色图形选件"
 msgid "Video input decoder"
 msgstr "视频输入解码器"
 
+msgid "Graphics card and timing"
+msgstr "显卡与时序"
+
+msgid "Enable RISC dynamic recompiler"
+msgstr "启用 RISC 动态重编译器"
+
 msgid "Model shared VRAM timing"
 msgstr "模拟共享显存时序"
 
 msgid "Model native RISC cache timing"
 msgstr "模拟原生 RISC 缓存时序"
 
+msgid "Mathematical perspective correction"
+msgstr "使用数学计算校正透视"
+
+msgid "Allow unaligned DMA data addresses"
+msgstr "允许未对齐的 DMA 数据地址"
+
 msgid "Keep DMA enabled across card soft reset"
 msgstr "显卡软重置期间保持 DMA 启用"
 
+msgid "Accept legacy zero DMA list terminator"
+msgstr "兼容使用零值终止 DMA 列表的旧格式"
+
+msgid "Allow STEP Z clear in triangle mode"
+msgstr "允许在三角形模式下清除 STEP Z"
+
+msgid "Allow unaligned native control register access"
+msgstr "允许对原生控制寄存器进行非对齐访问"
+
 msgid "Allow packed RGB palette reads"
 msgstr "允许读取打包的 RGB 调色板"
+
+msgid "Allow one depth step in read-only multiplicative passes"
+msgstr "在深度缓冲只读的乘法混合阶段允许一个深度步长的误差"
 
 msgid "Enable VPX 3225D video pixel decoder"
 msgstr "启用 VPX 3225D 视频像素解码器"
@@ -6741,6 +7791,9 @@ msgstr "FM 收音机"
 
 msgid "Odd raster brightness (200-line mode)"
 msgstr "奇数扫描行亮度 (200 行模式)"
+
+msgid "Use GDC microcode"
+msgstr "使用 GDC 微码"
 
 msgid "Linear interpolation (200-line graphics)"
 msgstr "线性插值 (200 行图形模式)"
@@ -6931,9 +7984,6 @@ msgstr "无驱动器"
 msgid "No free channels"
 msgstr "无空闲通道"
 
-msgid "Parallel port"
-msgstr "并口"
-
 msgid "Mitsumi interface (hosted)"
 msgstr "三美 (Mitsumi) 接口 (转接式)"
 
@@ -7099,8 +8149,63 @@ msgstr "无法读取当前磁盘镜像的父镜像。"
 msgid "SB IRQ"
 msgstr "SB IRQ"
 
+msgid "Transfer mode"
+msgstr "传输模式"
+
+msgid "Polled I/O"
+msgstr "轮询式 I/O"
+
+msgid "Demand-driven I/O"
+msgstr "按需式 I/O"
+
 msgid "SCSI address"
 msgstr "SCSI 地址"
 
 msgid "SCSI IRQ"
 msgstr "SCSI IRQ"
+
+msgid "Drive type"
+msgstr "硬盘类型"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nThe Mindset needs an image with 512-byte sectors."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"Mindset 需要 512 字节扇区的镜像。"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nThe selected drive type setting is not valid. The disk was not installed."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"选定的硬盘类型无效。未安装硬盘。"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nAll drives share the same jumpers, so they must match the same cartridge geometry. This disk matches %u/%u/%u, but %s matches %u/%u/%u. No drives were installed."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"所有硬盘共用了相同的跳线，其必须匹配相同的盘盒几何参数。此硬盘匹配 %u/%u/%u，"
+"但 %s 匹配 %u/%u/%u。未安装硬盘。"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nThe configured geometry %u/%u/%u does not match the drive type setting (%u/%u/%u). The disk was not installed."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"配置的几何参数 %u/%u/%u 与硬盘类型设置 (%u/%u/%u) 不匹配。未安装硬盘。"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nThe configured geometry %u/%u/%u does not match any supported drive type. The disk was not installed."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"配置的几何参数 %u/%u/%u 不匹配任何受支持的硬盘类型。未安装硬盘。"
+
+msgid "SASI disk %u could not be attached:\n%s\n\nThe configured geometry %u/%u/%u does not match drive type %u (%u/%u/%u). The disk was not installed."
+msgstr ""
+"无法挂载 SASI 硬盘 %u:\n"
+"%s\n"
+"\n"
+"配置的几何参数 %u/%u/%u 与硬盘类型 %u (%u/%u/%u) 不匹配。未安装硬盘。"

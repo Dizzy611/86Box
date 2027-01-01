@@ -124,8 +124,8 @@ sdl_sbar_has_any_scsi(void)
         if (scsi_card_current[i] != 0)
             return 1;
     }
-    if (pcmcia_enabled) {
-        for (int s = 0; s < PCMCIA_SOCKETS; s++) {
+    if (pcmcia_controller_type != PCMCIA_CONTROLLER_NONE) {
+        for (int s = 0; s < pcmcia_socket_count(); s++) {
             if (pcmcia_card_is_scsi(pcmcia_card_type[s]))
                 return 1;
         }
@@ -297,8 +297,8 @@ sdl_sbar_rebuild(void)
             sdl_sbar_add(IND_NETWORK, i, SDL_ICON_network, SDL_SBAR_STYLE_EMPTY_ACTIVE, 0);
     }
     /* A PC Card network card: its socket's link, after the four cards. */
-    for (int s = 0; s < PCMCIA_SOCKETS; s++) {
-        if (pcmcia_enabled && pcmcia_card_is_network(pcmcia_card_type[s]))
+    for (int s = 0; s < pcmcia_socket_count(); s++) {
+        if ((pcmcia_controller_type != PCMCIA_CONTROLLER_NONE) && pcmcia_card_is_network(pcmcia_card_type[s]))
             sdl_sbar_add(IND_NETWORK, NET_CARD_MAX + s, SDL_ICON_network, SDL_SBAR_STYLE_EMPTY_ACTIVE, 0);
     }
 
@@ -319,6 +319,13 @@ sdl_sbar_rebuild(void)
     }
     if (sdl_sbar_has_any_scsi() && sdl_sbar_hdd_count(HDD_BUS_SCSI))
         sdl_sbar_add(IND_HDD, HDD_BUS_SCSI, SDL_ICON_hard_disk, SDL_SBAR_STYLE_ACTIVE, 1);
+}
+
+void
+sdl_sbar_get_device(int i, int *kind, int *index)
+{
+    *kind  = sdl_sbar_panes[i].kind;
+    *index = sdl_sbar_panes[i].index;
 }
 
 int

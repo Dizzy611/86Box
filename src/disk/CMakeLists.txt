@@ -16,6 +16,7 @@
 #
 
 add_library(hdd OBJECT
+    diskonchip_image.c
     fat_image.c
     hdd.c
     hdd_file_io.c
@@ -53,7 +54,7 @@ add_library(hdd OBJECT
     pc98_sasi.c
     pc98_hdi_import.c
     hdc_pc98_sasi.c
-    hdc_ide_pc9821ap.c
+    hdc_ide_pc98.c
     # Mindset hard disk module
     hdc_mindset_sasi.c
 )

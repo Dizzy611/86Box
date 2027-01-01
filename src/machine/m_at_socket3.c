@@ -231,7 +231,7 @@ machine_at_cobalt_init(const machine_t *model)
     machine_at_common_init(model);
 
     device_add(&opti499_device);
-    device_add(machine_get_ide_device(machine));
+    device_add_inst(machine_get_hdc_device(machine), 1);
     device_add(&ide_isa_sec_device);
     device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
 
@@ -503,7 +503,7 @@ machine_at_dvent4xx_init(const machine_t *model)
 
     machine_at_common_init(model);
     device_add(&sis_85c471_device);
-    device_add(machine_get_ide_device(machine));
+    device_add_inst(machine_get_hdc_device(machine), 1);
     device_add_params(&fdc37c6xx_device, (void *) (FDC37C665 | FDC37C6XX_IDE_SEC));
 
     device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
@@ -564,7 +564,7 @@ machine_at_lpm30_init(const machine_t *model)
     machine_at_common_init(model);
 
     device_add(&sis_85c471_device);
-    device_add(machine_get_ide_device(machine));
+    device_add_inst(machine_get_hdc_device(machine), 1);
     device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
     device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
     device_add(&intel_flash_bxt_device);
@@ -628,6 +628,47 @@ machine_at_tg486g_init(const machine_t *model)
     }
     mem_mapping_set_addr(&bios_mapping, 0x0c0000, 0x40000);
     mem_mapping_set_exec(&bios_mapping, rom);
+
+    return ret;
+}
+
+/* Port E1h of the AST Advantage! 60xxd, from its BIOS and a real board. Writes:
+   bit 0 is 0 while the flash ROM is programmed, bit 1 turns the onboard video
+   off when there is another card. Reads: bit 1 is 1 to recover the BIOS from a
+   floppy; a real board gives FDh. */
+static uint8_t
+advantage60xxd_e1_read(UNUSED(uint16_t port), UNUSED(void *priv))
+{
+    return 0xfd;
+}
+
+int
+machine_at_advantage60xxd_init(const machine_t *model)
+{
+    int ret;
+
+    ret = bios_load_linear("roms/machines/advantage60xxd/ast6000_am27c010.bin",
+                           0x000e0000, 131072, 0);
+
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+
+    device_add(&cs4031_device);
+
+    if (gfxcard[0] == VID_INTERNAL)
+        device_add(machine_get_vid_device(machine));
+
+    io_sethandler(0x00e1, 0x0001, advantage60xxd_e1_read, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
+
+    /* C&T F82C721, which is programmed like the FDC37C651. */
+    device_add(&ide_isa_device);
+    device_add_params(&fdc37c6xx_device, (void *) (FDC37C651 | FDC37C6XX_IDE_PRI));
+
+    device_add(&intel_flash_bxt_device);
 
     return ret;
 }

@@ -38,12 +38,17 @@ typedef struct v90m_callbacks_t {
     void                  *priv;
 } v90m_callbacks_t;
 
-void v90m_init(const v90m_callbacks_t *cbs, int verbose);
+/* Each modem that may make calls does the first of these, and the other when it is
+   closed. There is one engine for all of them, which must be claimed before a call;
+   false if another modem is in one. */
+void v90m_init(int verbose);
 void v90m_destroy(void);
+bool v90m_claim(const v90m_callbacks_t *cbs);
 
-/* Start/end a call on the digital answering side of v90modem. */
+/* Start/end a call on the digital side of v90modem, which answers the guest's
+   modem, or calls it if originate is set. */
 void v90m_set_v8bis(bool enabled);
-void v90m_start_call(int law, const char *mode);
+void v90m_start_call(int law, const char *mode, bool originate);
 void v90m_end_call(void);
 
 /* Process one 8 kHz audio block (typically 160 samples = 20 ms).
