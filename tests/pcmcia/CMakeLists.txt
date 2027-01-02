@@ -102,6 +102,7 @@ if(BUILD_TESTING)
         cf_test.c
         cf_ide_stubs.c
         ../../src/disk/hdc_ide.c
+        ../../src/disk/hdd_table.c
         ../../src/disk/hdd_file_io.c
         ../../src/pcmcia/pccard_cf.c
         ../../src/pcmcia/pccard_cis.c

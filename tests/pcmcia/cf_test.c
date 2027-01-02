@@ -25,6 +25,8 @@
 
 extern const device_t pccard_cf_device;
 extern void ide_test_run_timer(void);
+extern int ide_test_timer_pending(void);
+extern double ide_test_period;
 
 static const pccard_t *card;
 static int irq, wp, failures;
@@ -106,6 +108,103 @@ test_fixed_disk(void *board)
     CHECK(ide_readb(7, board) == 0x50);
 }
 
+/* Issue a command; returns how long the drive stays busy, 0 if it does not. */
+static double
+fixed_command(void *board, uint8_t command)
+{
+    ide_writeb(2, 1, board);
+    ide_writeb(7, command, board);
+    if (!ide_test_timer_pending()) {
+        CHECK(!(ide_read_alt_status(0, board) & 0x80));
+        return 0.0;
+    }
+    CHECK(ide_read_alt_status(0, board) & 0x80);
+    ide_test_run_timer();
+    CHECK(!(ide_read_alt_status(0, board) & 0x80));
+    return ide_test_period;
+}
+
+static double
+fixed_reset(void *board)
+{
+    ide_write_devctl(0, 0x04, board);
+    ide_write_devctl(0, 0x00, board);
+    ide_test_run_timer();
+    CHECK(ide_readb(7, board) == 0x50);
+    return ide_test_period;
+}
+
+static double
+fixed_read(void *board)
+{
+    const double period = fixed_command(board, 0x20);
+
+    for (int i = 0; i < 256; i++)
+        (void) ide_readw(0, board);
+    return period;
+}
+
+static void
+test_fixed_disk_power(void *board)
+{
+    const hdd_power_t *power = NULL;
+    static const uint8_t commands[] = { 0xe0, 0xe1, 0xe3, 0xe5, 0xe6, 0xe7 };
+    double read_time;
+
+    /* Only the one measured drive has power timings. */
+    for (int i = 0; i < hdd_speed_presets_num; i++) {
+        if (hdd_speed_presets[i].power != NULL) {
+            CHECK(!strcmp(hdd_speed_presets[i].internal_name, "IC25N020ATDA04"));
+            CHECK(power == NULL);
+            power = hdd_speed_presets[i].power;
+        }
+    }
+    CHECK(power != NULL);
+    if (power == NULL)
+        return;
+
+    /* Every other drive completes the commands at once and reports FFh. */
+    read_time = fixed_read(board);
+    for (size_t i = 0; i < sizeof(commands); i++)
+        CHECK(fixed_command(board, commands[i]) == 0.0);
+    (void) fixed_command(board, 0xe0);
+    (void) fixed_command(board, 0xe5);
+    CHECK(ide_readb(2, board) == 0xff);
+    (void) fixed_command(board, 0xe6);
+    CHECK(ide_readb(2, board) == 0xff);
+    CHECK(fixed_reset(board) == 1000.4);
+    CHECK(fixed_read(board) == read_time);
+
+    hdd[0].power = power;
+    (void) fixed_command(board, 0xe5);
+    CHECK(ide_readb(2, board) == 0xff);
+    CHECK(fixed_command(board, 0xe7) == 0.0);
+
+    /* Standby: a reset does not start the spindle, a read does. */
+    CHECK(fixed_command(board, 0xe0) == power->standby_ms * 1000.0);
+    CHECK(fixed_command(board, 0xe0) == 0.0);
+    (void) fixed_command(board, 0xe5);
+    CHECK(ide_readb(2, board) == 0x00);
+    CHECK(fixed_reset(board) == 1000.4);
+    CHECK(fixed_read(board) == read_time + power->standby_spinup_ms * 1000.0);
+    CHECK(fixed_read(board) == read_time);
+    (void) fixed_command(board, 0xe5);
+    CHECK(ide_readb(2, board) == 0xff);
+
+    /* Sleep: the first reset takes longer. */
+    CHECK(fixed_command(board, 0xe6) == power->sleep_ms * 1000.0);
+    CHECK(fixed_reset(board) == power->sleep_reset_ms * 1000.0);
+    CHECK(fixed_reset(board) == 1000.4);
+    CHECK(fixed_read(board) == read_time + power->sleep_spinup_ms * 1000.0);
+
+    /* Idle starts the spindle too. */
+    (void) fixed_command(board, 0xe0);
+    CHECK(fixed_command(board, 0xe1) == power->standby_spinup_ms * 1000.0);
+    CHECK(fixed_read(board) == read_time);
+
+    hdd[0].power = NULL;
+}
+
 int
 main(void)
 {
@@ -153,6 +252,7 @@ main(void)
     COR(0x41);
     CHECK(IN(7) == 0x50);
     test_fixed_disk(fixed);
+    test_fixed_disk_power(fixed);
     OUT(7, 0xec);
     CHECK(irq && (IN(14) & 8));
     CHECK(irq && (IN(7) & 8));

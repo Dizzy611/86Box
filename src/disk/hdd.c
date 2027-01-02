@@ -654,6 +654,9 @@ hdd_preset_apply(int hdd_id)
     hd->vendor  = preset->vendor;
     hd->model   = preset->model;
     hd->version = preset->version;
+    hd->power     = preset->power;
+    hd->spinup_ms = 0.0;
+    hd->asleep    = 0;
     if (hdd_preset_is_generic(hd->speed_preset)) {
         if (hd->custom_vendor[0])
             hd->vendor = hd->custom_vendor;

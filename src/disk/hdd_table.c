@@ -179,6 +179,16 @@ unsigned int hdd_table[HDD_TABLE_COUNT + 1][3] = {
   // clang-format on
 };
 
+/* Measured on the drive of a ThinkPad 380XD; the time to enter Sleep mode is
+   the mean of 442 and 810 ms. */
+static const hdd_power_t ic25n020atda04_power = {
+    .standby_ms        = 436.0,
+    .standby_spinup_ms = 1041.0,
+    .sleep_ms          = 626.0,
+    .sleep_reset_ms    = 96.0,
+    .sleep_spinup_ms   = 1807.0
+};
+
 hdd_preset_t hdd_speed_presets[] = {
   // clang-format off
     { .name = "[Generic] RAM Disk (max. speed)",                  .internal_name = "ramdisk",                                                                                                                                                                                 .tracks =     0, .hpc =  0, .spt =  0, .rcache_num_seg = 16, .rcache_seg_size =  128, .max_multiple = 32 },
@@ -718,6 +728,7 @@ hdd_preset_t hdd_speed_presets[] = {
     { .name = "[ATA-5] IBM Travelstar 10GT 10GB",                 .internal_name = "DXCA212000",                       .model = "IBM-DXCA-212000",                                             .tracks = 19485, .hpc = 16, .spt = 63, .zones = 16, .avg_spt = 320, .heads =  6, .rpm = 4200,  .full_stroke_ms = 31, .track_seek_ms = 4,   .rcache_num_seg = 16, .rcache_seg_size =  460, .max_multiple = 32 },
     { .name = "[ATA-5] IBM Travelstar 12GN",                      .internal_name = "DARA212000",                       .model = "IBM-DARA-212000",                                             .tracks = 23392, .hpc = 16, .spt = 63, .zones = 12, .avg_spt = 312, .heads =  4, .rpm = 4200,  .full_stroke_ms = 31, .track_seek_ms = 4,   .rcache_num_seg = 16, .rcache_seg_size =  512, .max_multiple = 32 },
     { .name = "[ATA-5] IBM Travelstar 15GN",                      .internal_name = "DARA215000",                       .model = "IBM-DARA-215000",                                             .tracks = 29264, .hpc = 16, .spt = 63, .zones = 12, .avg_spt = 312, .heads =  5, .rpm = 4200,  .full_stroke_ms = 31, .track_seek_ms = 4,   .rcache_num_seg = 16, .rcache_seg_size =  512, .max_multiple = 32 },
+    { .name = "[ATA-5] IBM Travelstar 30GN (IC25N020ATDA04)",     .internal_name = "IC25N020ATDA04",                   .model = "IC25N020ATDA04-0",                                            .tracks = 41344, .hpc = 15, .spt = 63, .zones = 12, .avg_spt = 320, .heads =  3, .rpm = 4200,  .full_stroke_ms = 23, .track_seek_ms = 2.5, .rcache_num_seg = 16, .rcache_seg_size =  256, .max_multiple = 16, .power = &ic25n020atda04_power },
     { .name = "[ATA-5] IBM Travelstar 18GN",                      .internal_name = "DARA218000",                       .model = "IBM-DARA-218000",                                             .tracks = 35152, .hpc = 16, .spt = 63, .zones = 12, .avg_spt = 312, .heads =  6, .rpm = 4200,  .full_stroke_ms = 31, .track_seek_ms = 4,   .rcache_num_seg = 16, .rcache_seg_size =  512, .max_multiple = 32 },
     { .name = "[ATA-5] IBM Travelstar 20GN (DJSA-205)",           .internal_name = "DJSA205",                          .model = "IBM-DJSA-205",                                                .tracks = 10336, .hpc = 15, .spt = 63, .zones = 16, .avg_spt = 330, .heads =  1, .rpm = 4200,  .full_stroke_ms = 24, .track_seek_ms = 2.5, .rcache_num_seg = 16, .rcache_seg_size =  512, .max_multiple = 32 },
     { .name = "[ATA-5] IBM Travelstar 20GN (DJSA-210)",           .internal_name = "DJSA210",                          .model = "IBM-DJSA-210",                                                .tracks = 19485, .hpc = 16, .spt = 63, .zones = 16, .avg_spt = 330, .heads =  2, .rpm = 4200,  .full_stroke_ms = 24, .track_seek_ms = 2.5, .rcache_num_seg = 16, .rcache_seg_size =  512, .max_multiple = 32 },

@@ -693,6 +693,19 @@ ide_get_xfer_time(ide_t *ide, int size)
     return period * ((double) size); /* multiply by bytes to get period for the entire transfer */
 }
 
+/* Start the spindle if a power command stopped it. Returns the time in us,
+   always 0 for a drive without power timings. */
+static double
+ide_spin_up(hard_disk_t *hdd)
+{
+    const double usec = hdd->spinup_ms * 1000.0;
+
+    hdd->spinup_ms = 0.0;
+    hdd->asleep    = 0;
+
+    return usec;
+}
+
 /* Turbo drops the fixed RAM Disk overhead. */
 static double
 ide_timing_read(hard_disk_t *hdd, uint32_t addr, uint32_t len)
@@ -700,7 +713,7 @@ ide_timing_read(hard_disk_t *hdd, uint32_t addr, uint32_t len)
     if (ide_turbo && !hdd->speed_preset)
         return 0.0;
 
-    return hdd_timing_read(hdd, addr, len);
+    return ide_spin_up(hdd) + hdd_timing_read(hdd, addr, len);
 }
 
 static double
@@ -709,7 +722,7 @@ ide_timing_write(hard_disk_t *hdd, uint32_t addr, uint32_t len)
     if (ide_turbo && !hdd->speed_preset)
         return 0.0;
 
-    return hdd_timing_write(hdd, addr, len);
+    return ide_spin_up(hdd) + hdd_timing_write(hdd, addr, len);
 }
 
 static double
@@ -2094,6 +2107,83 @@ ide_set_callback(ide_t *ide, double callback)
     }
 }
 
+/* Whether the drive's preset times the commands that stop and start the
+   spindle. They complete at once on every other drive. */
+static int
+ide_has_power_timing(const ide_t *ide)
+{
+    return (ide->type == IDE_HDD) && !ide->cf && (hdd[ide->hdd_num].power != NULL);
+}
+
+/* Time in us the current power command keeps the drive busy. */
+static double
+ide_power_time(const ide_t *ide)
+{
+    const hard_disk_t *hd;
+
+    if (!ide_has_power_timing(ide))
+        return 0.0;
+
+    hd = &hdd[ide->hdd_num];
+    switch (ide->command) {
+        case WIN_STANDBYNOW1:
+            return (hd->spinup_ms > 0.0) ? 0.0 : hd->power->standby_ms * 1000.0;
+        case WIN_SLEEP1:
+            return (hd->spinup_ms > 0.0) ? 0.0 : hd->power->sleep_ms * 1000.0;
+        case WIN_IDLENOW1:
+        case WIN_SETIDLE1:
+            /* Idle mode has the spindle running. */
+            return hd->spinup_ms * 1000.0;
+        default:
+            return 0.0;
+    }
+}
+
+/* The mode the drive is in once the command completes. */
+static void
+ide_power_finish(ide_t *ide)
+{
+    hard_disk_t *hd = &hdd[ide->hdd_num];
+
+    switch (ide->command) {
+        case WIN_STANDBYNOW1:
+            if (hd->spinup_ms <= 0.0)
+                hd->spinup_ms = hd->power->standby_spinup_ms;
+            break;
+        case WIN_SLEEP1:
+            hd->spinup_ms = hd->power->sleep_spinup_ms;
+            hd->asleep    = 1;
+            break;
+        case WIN_IDLENOW1:
+        case WIN_SETIDLE1:
+            (void) ide_spin_up(hd);
+            break;
+        case WIN_CHECKPOWERMODE1:
+            ide->tf->secount = (hd->spinup_ms > 0.0) ? 0x00 : 0xff;
+            break;
+        default:
+            break;
+    }
+}
+
+/* A reset takes the drive from Sleep to Standby mode: the spindle stays
+   stopped. Returns the time in us, 0 if the drive was not asleep. */
+static double
+ide_wake(const ide_t *ide)
+{
+    hard_disk_t *hd;
+
+    if (!ide_has_power_timing(ide))
+        return 0.0;
+
+    hd = &hdd[ide->hdd_num];
+    if (!hd->asleep)
+        return 0.0;
+
+    hd->asleep = 0;
+    return hd->power->sleep_reset_ms * 1000.0;
+}
+
 static void
 ide_board_schedule(ide_board_t *dev, double callback)
 {
@@ -2737,8 +2827,17 @@ ide_write_devctl(UNUSED(uint16_t addr), uint8_t val, void *priv)
 
         if (ide->cf)
             ide_board_callback(dev);
-        else
-            ide_board_schedule(dev, 1000.4); /* 1 ms + 400 ns, per the specification */
+        else {
+            double reset_time = 1000.4; /* 1 ms + 400 ns, per the specification */
+
+            /* A drive in Sleep mode takes longer. */
+            for (uint8_t i = 0; i < 2; i++) {
+                const double wake_time = ide_wake(dev->ide[i]);
+                if (wake_time > reset_time)
+                    reset_time = wake_time;
+            }
+            ide_board_schedule(dev, reset_time);
+        }
 
         dev->cur_dev &= ~1;
         ch = dev->cur_dev;
@@ -3102,6 +3201,7 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
                         else {
                             double seek_time = hdd_seek_get_time(&hdd[ide->hdd_num], (val & 0x60) ?
                                                                  ide_get_sector(ide) : 0, HDD_OP_SEEK, 0, 0.0);
+                            seek_time += ide_spin_up(&hdd[ide->hdd_num]);
                             ide_set_callback(ide, seek_time);
                         }
                     }
@@ -3328,7 +3428,10 @@ ide_writeb(uint16_t addr, uint8_t val, void *priv)
                 case WIN_SLEEP1:
                 case WIN_FLUSH_CACHE:
                     ide->tf->atastat = BSY_STAT;
-                    ide_callback(ide);
+                    if (ide_power_time(ide) > 0.0)
+                        ide_set_callback(ide, ide_power_time(ide));
+                    else
+                        ide_callback(ide);
                     break;
 
                 case WIN_PACKETCMD: /* ATAPI Packet */
@@ -3811,6 +3914,8 @@ ide_callback(void *priv)
         case WIN_STANDBYNOW1:
         case WIN_IDLENOW1:
         case WIN_SETIDLE1:
+            if (ide_has_power_timing(ide))
+                ide_power_finish(ide);
             ide->tf->atastat = DRDY_STAT | DSC_STAT;
             ide_irq_raise(ide);
             break;
@@ -3830,7 +3935,10 @@ ide_callback(void *priv)
 
         case WIN_CHECKPOWERMODE1:
         case WIN_SLEEP1:
-            ide->tf->secount = 0xff;
+            if (ide_has_power_timing(ide))
+                ide_power_finish(ide);
+            else
+                ide->tf->secount = 0xff;
             ide->tf->atastat = DRDY_STAT | DSC_STAT;
             ide_irq_raise(ide);
             break;

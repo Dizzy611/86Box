@@ -145,6 +145,15 @@ enum {
 #define HDD_MAX_ZONES     16
 #define HDD_MAX_CACHE_SEG 16
 
+/* How long a drive takes to stop and start its spindle, in ms. */
+typedef struct hdd_power_t {
+    double standby_ms;        /* STANDBY IMMEDIATE */
+    double standby_spinup_ms; /* First media access after it */
+    double sleep_ms;          /* SLEEP */
+    double sleep_reset_ms;    /* Soft reset that ends Sleep mode */
+    double sleep_spinup_ms;   /* First media access after that reset */
+} hdd_power_t;
+
 typedef struct hdd_preset_t {
     const char *name;
     const char *internal_name;
@@ -163,6 +172,7 @@ typedef struct hdd_preset_t {
     uint32_t    max_multiple;
     double      full_stroke_ms;
     double      track_seek_ms;
+    const hdd_power_t *power; /* NULL = power commands take no time. */
 } hdd_preset_t;
 
 typedef struct hdd_cache_seg_t {
@@ -272,6 +282,10 @@ typedef struct hard_disk_t {
     double             full_stroke_usec;
     double             head_switch_usec;
     double             cyl_switch_usec;
+
+    const hdd_power_t *power;     /* NULL = power commands take no time. */
+    double             spinup_ms; /* Spindle stopped: time to start it; 0 = running. */
+    uint8_t            asleep;    /* In Sleep mode, until a reset */
 } hard_disk_t;
 
 #ifdef EMU_DEVICE_H

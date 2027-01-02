@@ -111,6 +111,15 @@ timer_stop(pc_timer_t *timer)
     timer_disable(timer);
 }
 
+/* The period, in us, of the last timer started with timer_on_auto(). */
+double ide_test_period;
+
+int
+ide_test_timer_pending(void)
+{
+    return pending_timers != NULL;
+}
+
 void
 ide_test_run_timer(void)
 {
@@ -137,9 +146,10 @@ timer_add(pc_timer_t *timer, void (*callback)(void *), void *priv, UNUSED(int st
 void
 timer_on_auto(pc_timer_t *timer, double period)
 {
-    if (period > 0.0)
+    if (period > 0.0) {
+        ide_test_period = period;
         timer_queue_add(timer);
-    else
+    } else
         timer_stop(timer);
 }
 
