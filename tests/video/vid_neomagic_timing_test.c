@@ -350,6 +350,9 @@ test_2160_drawing(void)
     CHECK(near(draw(NM_WORK_FILL, 0xa, 0, 0, 128, 64, 100), 25200, 0.06));
     CHECK(near(draw(NM_WORK_COPY, 0x6, 0, 0x100000, 128, 64, 100), 40300, 0.06));
     CHECK(near(draw(NM_WORK_MONO_16, 0xc, 0, 0, 128, 64, 100), 22400, 0.06));
+    /* A letter of Windows 98 text, and one row as wide as the screen: no source rows to fetch. */
+    CHECK(near(draw(NM_WORK_HOST_MONO_16, 0xc, 0, 0, 10, 7, 100), 860, 0.1));
+    CHECK(near(draw(NM_WORK_HOST_MONO_16, 0xc, 0, 0, 1280, 1, 100), 2500, 0.06));
     CHECK(draw(NM_WORK_COPY, 0xa, 0, 0x100000, 128, 64, 100) == draw(NM_WORK_FILL, 0xa, 0, 0, 128, 64, 100));
     CHECK(near(draw(NM_WORK_FILL, 0xc, 0, 0, 2, 1, 100), 530, 0.1));
     /* About twice as fast in blanking; a screen-high copy crosses it once. */

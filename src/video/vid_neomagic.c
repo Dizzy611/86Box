@@ -2308,7 +2308,9 @@ enum {
     NM_WORK_MONO_PATTERN,
     NM_WORK_COLOR_PATTERN,
     NM_WORK_MONO_8,
-    NM_WORK_MONO_16
+    NM_WORK_MONO_16,
+    NM_WORK_HOST_MONO_8,
+    NM_WORK_HOST_MONO_16
 };
 
 static uint64_t
@@ -2327,7 +2329,10 @@ neomagic_2160_blt_end(neomagic_t *dev, int kind, uint32_t rop, uint32_t dst, uin
         [NM_WORK_MONO_PATTERN]  = { 1137.0, 142.3, 0.0, 19.55 },
         [NM_WORK_COLOR_PATTERN] = { 856.0, 164.4, 0.0, 19.84 },
         [NM_WORK_MONO_8]        = { 1930.0, 251.9, 0.0, 30.7 },
-        [NM_WORK_MONO_16]       = { 1930.0, 244.4, 22.4, 26.4 }
+        [NM_WORK_MONO_16]       = { 1930.0, 244.4, 22.4, 26.4 },
+        /* No source row to fetch: a row costs what it costs a fill. */
+        [NM_WORK_HOST_MONO_8]   = { 1930.0, 88.7, 0.0, 30.7 },
+        [NM_WORK_HOST_MONO_16]  = { 1930.0, 88.7, 0.0, 26.4 }
     };
     const int destination = !!((rop ^ (rop >> 1)) & 5);
     uint64_t  blocks      = 0;
@@ -2669,9 +2674,9 @@ neomagic_blt(neomagic_t *dev)
         dev->transfer_clip_lt     = (control & NM_BLT_CLIP) ? dev->blt_clip_lt : 0;
         dev->transfer_clip_rb     = (control & NM_BLT_CLIP) ? dev->blt_clip_rb : 0xffffffffu;
         dev->transfer_active      = 1;
-        /* The engine draws monochrome host data while it arrives: fitted to single rows [M: 380XD]. */
+        /* The engine draws monochrome host data while it arrives: single rows and Windows 98 text [M: 380XD]. */
         if (dev->model == NEOMAGIC_NM2160 && dev->transfer_mono)
-            dev->transfer_due = neomagic_2160_blt_end(dev, bytes == 1 ? NM_WORK_MONO_8 : NM_WORK_MONO_16, rop,
+            dev->transfer_due = neomagic_2160_blt_end(dev, bytes == 1 ? NM_WORK_HOST_MONO_8 : NM_WORK_HOST_MONO_16, rop,
                                                       linear_host_mono ? dev->blt_dst : (uint32_t) dst_start,
                                                       linear_host_mono ? linear_pitch : pitch_bytes, 0, 0, width * bytes, height);
         return;
@@ -4329,9 +4334,12 @@ neomagic_mmio_load_cost(neomagic_t *dev)
 static void
 neomagic_mmio_store_cost(neomagic_t *dev, uint32_t offset)
 {
-    /* About 38 clocks at 233 MHz for a register and 19 for a dword in the data window [M: 380XD]. */
+    /*
+     * About 38 clocks at 233 MHz for a register [M: 380XD]. A dword in the data window takes at most 15:
+     * Windows 98 uploads bitmaps at that rate, which includes reading them from the laptop's memory.
+     */
     if (dev->model == NEOMAGIC_NM2160)
-        cycles -= neomagic_2160_post(dev, cpu_bus_timestamp(), offset >= NM_BLT_DATA ? 2.75 : 5.4, 0.0);
+        cycles -= neomagic_2160_post(dev, cpu_bus_timestamp(), offset >= NM_BLT_DATA ? 2.14 : 5.4, 0.0);
 }
 
 #define NM_MMIO_HANDLERS(window, size, type, base)                 \
